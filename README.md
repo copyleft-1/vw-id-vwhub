@@ -38,6 +38,14 @@ jar cfm native-agent/vwhub-agent.jar native-agent/MANIFEST.MF -C native-agent/bu
 
 部署时把 `vwhub-agent.jar`、`plugin-manager.png`、`attach-loader.jar` 和 `native-agent/deploy/boot.sh` 放到车机 `/data/vwhub-agent/`，按自己的车机方式开机执行；注入后需要 HMI 重启才会生效。`lamp-panel` 需单独部署并监听 `127.0.0.1:8080`。
 
+也可以直接在车机 root 执行单文件自包含安装脚本 `native-agent/deploy/install-vwhub-native.sh`：
+
+```sh
+sh install-vwhub-native.sh
+```
+
+脚本会备份旧文件，把运行文件放到 `/data/vwhub-agent/`，并注册 `/data/vwhub/plugins/90-vwhub-native/{manifest,run.sh}`；加 `--start` 可在安装后立即执行注入器。它不包含 `lamp-panel` 网页服务和车辆数据采集配置，后者仍需单独部署。
+
 ### 灯光精灵原生安装包
 
 灯光精灵主体位于车机 `/lge/app_rw/smartlight/smartlight-agl/`。在已安装好该功能的车机上以 root 执行：
