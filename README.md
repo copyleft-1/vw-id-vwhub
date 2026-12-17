@@ -1,6 +1,46 @@
 > **使用提示**：请先阅读 [DISCLAIMER.md](DISCLAIMER.md)。本项目仅用于个人学习与自有车辆实验，部署、备份和风险由使用者自行承担。
 
-# vwhub — 从 IDBOSS 学来的四项设计
+# vwhub — VW HUB 插件框架 + 原生车机页面
+
+## VW HUB 原生页面（`native-agent/`）
+
+本仓库除插件管理框架外，还包含 VW HUB 的车机原生页面（`native-agent/src/vwhub/`）。它通过 Java agent 注入 HMI，在应用网格注册「VW HUB」入口，页面负责显示车辆状态、极智灯光设置和功能插件开关。
+
+### 数据来源声明
+
+**原生页面本身不直接读取车机文件或总线数据**，而是作为本地 `lamp-panel` 网页服务的客户端，默认请求：
+
+```
+http://127.0.0.1:8080
+```
+
+| 接口 | 用途 |
+| --- | --- |
+| `GET /api/state` | 功能插件列表与开关状态 |
+| `POST /api/toggle?id=<id>&action=on/off/pause` | 切换插件开关 / 全部暂停 |
+| `GET /api/charging` | 动力电池电量、充电状态、充电功率 |
+| `GET /api/vehicle` | 剩余续航、总里程、方位等 |
+| `GET /api/brightness` / `POST /api/brightness?v=<n>` | 极智灯光灯带亮度 |
+| `GET /api/minlimit` / `POST /api/minlimit?v=<n>` | 超速提醒门槛 |
+| `GET /api/scanms` / `POST /api/scanms?v=<n>` | 白框修复扫描周期 |
+| `GET /api/version` | 服务版本 |
+
+`lamp-panel` 负责从车机本地配置/状态接口采集这些数据。对应网页控制台源码仓库：<https://github.com/copyleft-1/vw-id-lamp-panel>。如果 `lamp-panel` 没有启动或接口不可达，原生页面会保持空值/演示状态，不会伪造实时车况。
+
+### 编译原生页面
+
+需要自行准备对应车机版本的 `hmi.jar` 与 `osgi.jar`（不随仓库提供）：
+
+```powershell
+javac --release 8 -encoding UTF-8 -cp "hmi.jar;osgi.jar" -d native-agent/build/classes native-agent/src/vwhub/*.java
+jar cfm native-agent/vwhub-agent.jar native-agent/MANIFEST.MF -C native-agent/build/classes .
+```
+
+部署时把 `vwhub-agent.jar`、`plugin-manager.png`、`attach-loader.jar` 和 `native-agent/deploy/boot.sh` 放到车机 `/data/vwhub-agent/`，按自己的车机方式开机执行；注入后需要 HMI 重启才会生效。`lamp-panel` 需单独部署并监听 `127.0.0.1:8080`。
+
+---
+
+## 插件框架：从 IDBOSS 学来的四项设计
 
 > **部署状态（2026-12-13）**：已上线 `/data/vwhub`，整机冷启动验证通过。
 > 开头"没有实车验证过"的说明已过期，实际情况见文末《部署记录》。
