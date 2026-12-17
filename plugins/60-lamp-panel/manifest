@@ -1,0 +1,6 @@
+ID=lamp-panel
+NAME=灯光控制面板
+ENABLED=1
+TYPE=longrun
+RUN=run.sh
+RESTART=always

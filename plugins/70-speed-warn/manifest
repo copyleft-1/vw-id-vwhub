@@ -1,0 +1,6 @@
+ID=speed-warn
+NAME=超速提醒
+ENABLED=1
+TYPE=longrun
+RUN=run.sh
+RESTART=always

@@ -1,0 +1,6 @@
+ID=borderfix
+NAME=投屏白框修复
+ENABLED=1
+TYPE=oneshot
+RUN=run.sh
+RESTART=always
