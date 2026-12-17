@@ -46,6 +46,14 @@ sh install-vwhub-native.sh
 
 脚本会备份旧文件，把运行文件放到 `/data/vwhub-agent/`，并注册 `/data/vwhub/plugins/90-vwhub-native/{manifest,run.sh}`；加 `--start` 可在安装后立即执行注入器。它不包含 `lamp-panel` 网页服务和车辆数据采集配置，后者仍需单独部署。
 
+如果想把 `lamp-panel` 和 VW HUB 原生页面一次性装好，可直接执行组合脚本 `native-agent/deploy/install-vwhub-suite.sh`：
+
+```sh
+sh install-vwhub-suite.sh
+```
+
+它会同时安装 `/data/lamp-panel/`（含编译好的 ARM64 二进制和默认示例 `functions.json`）与 `/data/vwhub-agent/`，并注册 `60-lamp-panel`、`90-vwhub-native` 两个 vwhub 插件；支持的参数有 `--no-plugin`、`--reset-config`、`--start`。首次部署后仍需按自己车机环境调整 `functions.json` 里的插件/服务路径。
+
 ### 灯光精灵原生安装包
 
 灯光精灵主体位于车机 `/lge/app_rw/smartlight/smartlight-agl/`。在已安装好该功能的车机上以 root 执行：
