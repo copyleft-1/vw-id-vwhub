@@ -40,7 +40,6 @@ jar cfm native-agent/vwhub-agent.jar native-agent/MANIFEST.MF -C native-agent/bu
 
 ---
 
-## 插件框架：从 IDBOSS 学来的四项设计
 
 > **部署状态（2026-12-13）**：已上线 `/data/vwhub`，整机冷启动验证通过。
 > 开头"没有实车验证过"的说明已过期，实际情况见文末《部署记录》。
@@ -103,7 +102,7 @@ jar cfm native-agent/vwhub-agent.jar native-agent/MANIFEST.MF -C native-agent/bu
 
 ***
 
-## 四项设计
+## 设计要点
 
 ### 1. 目录隔离 + manifest
 
