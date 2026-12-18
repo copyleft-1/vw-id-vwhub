@@ -8,8 +8,11 @@ import de.vw.mib.graphics.Color4b;
 import de.vw.mib.graphics.Graphics3D;
 import de.vw.mib.graphics.Rectangle;
 import de.vw.mib.graphics.drawable.DrawableManager;
+import de.vw.mib.graphics.drawable.image.ImageDrawable;
 import de.vw.mib.graphics.drawable.shape.EllipseDrawable;
 import de.vw.mib.graphics.drawable.shape.RectangleDrawable;
+import de.vw.mib.graphics.image.BufferImage;
+import de.vw.mib.graphics.image.ImageFormat;
 import de.vw.mib.graphics.font.FontAttribs;
 import de.vw.mib.widgets.AbstractWidget;
 import de.vw.mib.widgets.Button;
@@ -37,13 +40,21 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * 应用网格里的「VW HUB」原生页面：把车机本地网页管理端（lamp-panel，127.0.0.1:8080）的功能搬进车机——
@@ -61,6 +72,8 @@ final class PluginPage {
         return t;
     });
 
+    private volatile boolean closed;
+    private volatile ScheduledFuture<?> pollFuture;
     private final Container host;
     private final View view;
     private View dockHome;
@@ -107,22 +120,41 @@ final class PluginPage {
     private Double range = null;
     private Double odo = null;
     private Double heading = null;
+    // 扩展车况：/api/charging 的本次电量/预计充满，/api/vehicle 的电源、12V、车外温度、GPS
+    private Double chargeEnergy = null;
+    private Double remainMin = null;
+    private String powerTxt = "";
+    private String battTxt = "";
+    private String ignition = "";
+    private String parkBrake = "";
+    private String drivingReady = "";
+    private Double outsideTemp = null;
+    private Double lvVolt = null;
+    private Double gpsAlt = null;
+    private Double gpsLat = null;
+    private Double gpsLon = null;
+    private Integer gpsSats = null;
 
     private String version = "";
     private boolean serviceOk;
+    // 后端缓存数据的年龄（毫秒）：用于页脚标注“数据已有 N 秒未更新”，不拿旧值冒充实时值
+    private Double chgAgeMs = null;
+    private Double vehAgeMs = null;
+    private volatile boolean firstPollDone;
     private boolean live = true;   // 真机取到管理服务后为 true；取不到则一直用演示数据
     private String lastSig = "";
     private volatile long lastBuildAt;
 
-// 配色：对齐原车 ID.3 / MIB3 暗色主界面 —— 纯黑底、#1A1A1A 圆角卡片、#282828 次级色块、VW 信号黄 #FCBC00
-    private Color bg() { return color(0, 0, 0); }
-    private Color card() { return color(26, 26, 26); }
-    private Color tile() { return color(40, 40, 40); }
-    private Color tileHi() { return color(54, 54, 56); }
-    private Color divider() { return color(42, 42, 44); }
-    private Color fg() { return color(245, 245, 247); }
-    private Color muted() { return color(176, 176, 181); }
-    private Color muted2() { return color(126, 126, 131); }
+// 配色：夜间对齐原车 ID.3 / MIB3 暗色主界面；日间跟随系统浅色主题
+    private boolean day;
+    private Color bg() { return day ? color(244, 245, 247) : color(0, 0, 0); }
+    private Color card() { return day ? color(255, 255, 255) : color(26, 26, 26); }
+    private Color tile() { return day ? color(232, 234, 238) : color(40, 40, 40); }
+    private Color tileHi() { return day ? color(214, 218, 224) : color(54, 54, 56); }
+    private Color divider() { return day ? color(224, 227, 232) : color(42, 42, 44); }
+    private Color fg() { return day ? color(24, 26, 30) : color(245, 245, 247); }
+    private Color muted() { return day ? color(94, 100, 108) : color(176, 176, 181); }
+    private Color muted2() { return day ? color(128, 134, 144) : color(126, 126, 131); }
     private static final int FALLBACK_ACCENT = 0xFCBC00;
     private int accentRgb = FALLBACK_ACCENT;
     private SkinInformationReceiver themeReceiver;
@@ -203,19 +235,27 @@ final class PluginPage {
     private void onThemeChanged() {
         VwhubAgent.later(() -> {
             try {
-                if (refreshAccent()) build();
+                boolean systemDay = isSystemDayMode();
+                boolean modeChanged = (systemDay != day);
+                day = systemDay;
+                try {
+                    if (modeChanged) view.set_colorBackground(bg());
+                } catch (Throwable ignored) {}
+                boolean accentChanged = refreshAccent();
+                if (modeChanged || accentChanged) build();
             } catch (Throwable error) {
                 VwhubAgent.log("THEME_REBUILD_ERROR " + error);
             }
         });
     }
-    private Color green() { return color(88, 210, 124); }
-    private Color yellow() { return color(245, 196, 60); }
-    private Color red() { return color(235, 80, 72); }
-    private Color track() { return color(52, 52, 55); }
-    private Color pink() { return color(240, 92, 142); }
+    private Color green() { return day ? color(42, 160, 96) : color(88, 210, 124); }
+    private Color yellow() { return day ? color(180, 130, 0) : color(245, 196, 60); }
+    private Color red() { return day ? color(210, 45, 35) : color(235, 80, 72); }
+    private Color track() { return day ? color(210, 214, 220) : color(52, 52, 55); }
+    private Color pink() { return day ? color(190, 45, 95) : color(240, 92, 142); }
 
     private PluginPage(Container stage) {
+        this.day = isSystemDayMode();
         this.host = (Container) stage.getScreen();
         this.W = Math.max(1, stage.get_width());
         this.H = Math.max(1, stage.get_height());
@@ -258,8 +298,40 @@ final class PluginPage {
     // ---------- 数据读取（后台线程，回来后切回 HMI 线程重建界面）----------
 
     private void refreshState() {
-        // 首轮稍等，避免刚打开页面就和首屏渲染抢 UI 线程；之后低频刷新
-        TIMER.scheduleWithFixedDelay(this::pollOnce, 1500, 10000, TimeUnit.MILLISECONDS);
+        // 首次拉取放在独立线程立刻执行，不再排在单线程定时器队列后面等 3 秒
+        final long started = System.nanoTime();
+        Thread first = new Thread(() -> {
+            try { pollOnce(); } catch (Throwable ignored) {}
+            firstPollDone = true;
+            if (closed || !attached) return;
+            boolean ready = carKnown && soc != null && range != null && odo != null;
+            long elapsedMs = (System.nanoTime() - started) / 1_000_000L;
+            VwhubAgent.log("PLUGIN_FIRST_POLL_MS total=" + elapsedMs + " ready=" + ready
+                    + " serviceOk=" + serviceOk + " soc=" + soc + " range=" + range + " odo=" + odo);
+            checkSignature();
+            long next = (ready || elapsedMs > 15000) ? 10000 : 1000;
+            schedulePoll(next);
+        }, "PluginPageFirstPoll");
+        first.setDaemon(true);
+        first.start();
+    }
+
+    private void schedulePoll(long delayMs) {
+        synchronized (this) {
+            if (closed || !attached) return;
+            if (pollFuture != null) pollFuture.cancel(false);
+            pollFuture = TIMER.schedule(new Runnable() {
+                public void run() {
+                    if (closed || !attached) return;
+                    try { pollOnce(); } catch (Throwable ignored) {}
+                    if (closed || !attached) return;
+                    checkSignature();
+                    boolean ready = carKnown && soc != null && range != null && odo != null;
+                    long next = ready ? 10000 : 1000;
+                    schedulePoll(next);
+                }
+            }, delayMs, TimeUnit.MILLISECONDS);
+        }
     }
 
     private void pollOnce() {
@@ -268,24 +340,46 @@ final class PluginPage {
                 VwhubAgent.later(this::build);
             }
         } catch (Throwable ignored) {}
-        if (!attached || !live) return;
+        if (closed || !attached || !live) return;
         try {
-            if (!serviceOk) {
-                String st = httpGet(BASE + "/api/state");
-                parseState(st);
-                serviceOk = true;
+            // 核心接口并发取，首屏耗时取最慢的一个（通常几十毫秒），而不是把 4 个超时叠加起来。
+            final String[] urls = {
+                BASE + "/api/charging", BASE + "/api/vehicle",
+                BASE + "/api/state", BASE + "/api/version"
+            };
+            final String[] body = new String[4];
+            Thread[] fetchers = new Thread[4];
+            for (int i = 0; i < 4; i++) {
+                final int idx = i;
+                fetchers[i] = new Thread(() -> {
+                    try { body[idx] = httpGet(urls[idx]); } catch (Throwable ignored) {}
+                }, "PluginCoreFetch" + i);
+                fetchers[i].setDaemon(true);
+                fetchers[i].start();
             }
-            try {
-                String ver = httpGet(BASE + "/api/version");
-                String v = str(ver, "version");
-                if (v != null) version = v;
-            } catch (Throwable ignored) {}
-            try {
-                parseCharging(httpGet(BASE + "/api/charging"));
-            } catch (Throwable ignored) {}
-            try {
-                parseVehicle(httpGet(BASE + "/api/vehicle"));
-            } catch (Throwable ignored) {}
+            long deadline = System.currentTimeMillis() + 900L;
+            for (Thread t : fetchers) {
+                long remain = deadline - System.currentTimeMillis();
+                if (remain > 0) t.join(remain);
+            }
+            boolean anyCore = false;
+            if (body[0] != null) { try { parseCharging(body[0]); anyCore = true; } catch (Throwable ignored) {} }
+            if (body[1] != null) { try { parseVehicle(body[1]); anyCore = true; } catch (Throwable ignored) {} }
+            if (body[2] != null) {
+                try { parseState(body[2]); serviceOk = true; anyCore = true; }
+                catch (Throwable ignored) {}
+            } else if (!anyCore) {
+                serviceOk = false;
+            }
+            if (body[3] != null) {
+                try {
+                    String v = str(body[3], "version");
+                    if (v != null) version = v;
+                } catch (Throwable ignored) {}
+            }
+            checkSignature();
+            if (closed || !attached) return;
+            if (!serviceOk) return; // 服务还没起来：跳过辅助接口，等 300ms 快速重试
             try {
                 String b = httpGet(BASE + "/api/brightness");
                 Double v = num(b, "value");
@@ -306,22 +400,35 @@ final class PluginPage {
                     scanKnown = true;
                 }
             } catch (Throwable ignored) {}
-            String sig = signature();
-            long sinceBuildMs = (System.nanoTime() - lastBuildAt) / 1_000_000L;
-            if (!sig.equals(lastSig) && sinceBuildMs > 1000) {
-                lastSig = sig;
-                VwhubAgent.later(() -> { if (attached) build(); });
-            }
-        } catch (Throwable error) {
-            // 管理服务不在（虚拟机）：用演示数据，不再反复尝试
-            live = false;
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void checkSignature() {
+        String sig = signature();
+        long sinceBuildMs = (System.nanoTime() - lastBuildAt) / 1_000_000L;
+        if (!sig.equals(lastSig) && sinceBuildMs > 150) {
+            lastSig = sig;
+            VwhubAgent.later(() -> { if (attached && !closed) build(); });
         }
     }
 
     private String signature() {
         return carKnown + "|" + soc + "|" + power + "|" + chgState + "|" + plugged + "|" + ac + "|" + dc + "|" + chgOk
-                + "|" + range + "|" + odo + "|" + heading + "|" + brightness + "|" + minLimit + "|" + scanMs
-                + "|" + scanOk + "|" + ons + "|" + pausables + "|" + version;
+                + "|" + range + "|" + odo + "|" + heading + "|" + chargeEnergy + "|" + remainMin
+                + "|" + powerTxt + "|" + battTxt + "|" + ignition + "|" + parkBrake + "|" + drivingReady
+                + "|" + outsideTemp + "|" + lvVolt + "|" + gpsAlt + "|" + gpsLat + "|" + gpsLon + "|" + gpsSats
+                + "|" + brightness + "|" + minLimit + "|" + scanMs
+                + "|" + scanOk + "|" + ons + "|" + pausables + "|" + version
+                + "|" + serviceOk + "|" + firstPollDone
+                + "|" + ageBucket(chgAgeMs) + "|" + ageBucket(vehAgeMs);
+    }
+
+    // 数据年龄按 5 秒分桶，只用于触发页脚“数据更新于 N 秒前”的刷新
+    private static long ageBucket(Double ageMs) {
+        if (ageMs == null || ageMs < 0) return -1;
+        if (ageMs <= 5000) return 0;
+        return (long) (ageMs / 5000.0);
     }
 
     private void toggle(int index) {
@@ -459,23 +566,48 @@ final class PluginPage {
 
     private void parseCharging(String body) {
         if (body == null) return;
+        // 后端每次都返回完整字段：新鲜时给值，超过 30 秒的旧值直接给 null，这里照单全收（会清掉旧显示）
         Boolean ok = bool(body, "ok");
-        if (ok != null) chgOk = ok;
-        Double s = num(body, "soc"); if (s != null) soc = s;
-        Double p = num(body, "power"); if (p != null) power = p;
+        chgAgeMs = num(body, "age_ms");
+        boolean never = chgAgeMs != null && chgAgeMs < 0;
+        if (ok != null) chgOk = never ? true : ok;
+        soc = num(body, "soc");
+        power = num(body, "power");
         String u = str(body, "unit"); if (u != null && !u.isEmpty()) unit = u;
-        String st = str(body, "state"); if (st != null) chgState = st;
-        Boolean pl = bool(body, "plugged"); if (pl != null) plugged = pl;
-        String a = str(body, "ac"); if (a != null) ac = a;
-        String d = str(body, "dc"); if (d != null) dc = d;
-        if (ok != null || s != null || p != null || st != null) carKnown = true;
+        String st = str(body, "state"); chgState = st == null ? "" : st;
+        Boolean pl = bool(body, "plugged"); plugged = pl != null && pl;
+        String a = str(body, "ac"); ac = a == null ? "" : a;
+        String d = str(body, "dc"); dc = d == null ? "" : d;
+        chargeEnergy = num(body, "energy");
+        remainMin = num(body, "remain");
+        if (!never && (ok != null || soc != null || power != null || !chgState.isEmpty())) carKnown = true;
     }
 
     private void parseVehicle(String body) {
         if (body == null) return;
-        Double r = num(body, "range"); if (r != null) range = r;
-        Double o = num(body, "odo"); if (o != null) odo = o;
-        Double h = num(body, "heading"); if (h != null) heading = h;
+        vehAgeMs = num(body, "age_ms");
+        range = num(body, "range");
+        odo = num(body, "odo");
+        heading = num(body, "heading");
+        String p = str(body, "power"); powerTxt = p == null ? "" : p;
+        String b = str(body, "batt"); battTxt = b == null ? "" : b;
+        String ig = str(body, "ignition"); ignition = ig == null ? "" : ig;
+        String pb = str(body, "park_brake"); parkBrake = pb == null ? "" : pb;
+        String dr = str(body, "driving_ready"); drivingReady = dr == null ? "" : dr;
+        outsideTemp = num(body, "outside_temp");
+        lvVolt = num(body, "lv_volt");
+        if (body.contains("\"gps\":")) {
+            gpsAlt = num(body, "altitude");
+            gpsLat = num(body, "lat");
+            gpsLon = num(body, "lon");
+            Double s = num(body, "sats");
+            gpsSats = s == null ? null : (int) Math.round(s);
+        } else {
+            gpsAlt = null;
+            gpsLat = null;
+            gpsLon = null;
+            gpsSats = null;
+        }
     }
 
     private static String str(String obj, String key) {
@@ -534,8 +666,8 @@ final class PluginPage {
 
     private static String http(String url, String method) throws Exception {
         HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
-        conn.setConnectTimeout(1200);
-        conn.setReadTimeout(2500);
+        conn.setConnectTimeout(400);
+        conn.setReadTimeout(700);
         conn.setRequestMethod(method);
         try {
             InputStream in = conn.getInputStream();
@@ -566,6 +698,7 @@ final class PluginPage {
     }
 
     private static final class ShapeLayerUI implements WidgetUI {
+        private static boolean tapLogged;   // 只报一次「点按 → 首帧」耗时
         private final List<Shape> shapes;
         private WidgetModel widget;
         private RectangleDrawable rect;
@@ -624,6 +757,11 @@ final class PluginPage {
             }
             long ms = (System.nanoTime() - p0) / 1_000_000L;
             VwhubAgent.log("PLUGIN_PAINT_MS shapes=" + shapes.size() + " calls=" + calls + " ms=" + ms);
+            long tapAt = VwhubAgent.tapAtNanos;
+            if (tapAt > 0 && !ShapeLayerUI.tapLogged) {
+                ShapeLayerUI.tapLogged = true;
+                VwhubAgent.log("PLUGIN_TAP_TO_PAINT_MS total=" + (System.nanoTime() - tapAt) / 1_000_000L);
+            }
         }
     }
 
@@ -660,18 +798,15 @@ final class PluginPage {
             // 页头：标题 + 副标题 + 三页签（车辆 / 灯光 / 插件）+ 右上关闭
             label("Title", "VW HUB", 44, 18, 296, 62, 44, fg(), 0, 1, FONT_HEAD);
 
-            // 显式「返回应用列表」按钮：全屏覆盖层下系统 8 点主菜单图标无法置顶，给页面内可见入口
             int headY = 22, headH = 60;
-            addRR(350, headY, 210, headH, headH / 2, tile());
-            addClickable("PluginManager.BackHome", "返回应用列表", 350, headY, 210, headH, 26, fg(), 1, this::close);
-
             int closeW = 112;
             int closeX = W - 44 - closeW;
             addRR(closeX, headY, closeW, headH, headH / 2, card());
-            addClickable("PluginManager.Close", "退出", closeX, headY, closeW, headH, 28, fg(), 1, this::close);
+            addClickable("PluginManager.Close", "退出", closeX, headY, closeW, headH, 30, fg(), 1, this::close);
 
             int tabW = 156, tabH = 60, tabGap = 12, tabY = headY;
-            int tabsStart = closeX - 24 - (tabW * 3 + tabGap * 2);
+            int tabTotalW = tabW * 3 + tabGap * 2;
+            int tabsStart = (340 + closeX - tabTotalW) / 2;
             drawTabPill("TabCar", "车辆", tabsStart, tabY, tabW, tabH, tab == TAB_CAR, () -> selectTab(TAB_CAR));
             drawTabPill("TabLight", "灯带设置", tabsStart + tabW + tabGap, tabY, tabW, tabH, tab == TAB_LIGHT, () -> selectTab(TAB_LIGHT));
             drawTabPill("TabPlug", "插件", tabsStart + (tabW + tabGap) * 2, tabY, tabW, tabH, tab == TAB_PLUGINS, () -> selectTab(TAB_PLUGINS));
@@ -683,11 +818,19 @@ final class PluginPage {
             // 页脚状态
             int footY = H - 38;
             if (serviceOk) {
-                addCircle(46, footY + 18, 5, green());
-                label("Foot", "已连接车机服务" + (version.isEmpty() ? "" : " · v" + version), 58, footY, W - 104, 36, 24, muted2(), 0);
+                long ageSec = -1;
+                if (chgAgeMs != null && chgAgeMs >= 0) ageSec = Math.max(ageSec, Math.round(chgAgeMs / 1000.0));
+                if (vehAgeMs != null && vehAgeMs >= 0) ageSec = Math.max(ageSec, Math.round(vehAgeMs / 1000.0));
+                boolean stale = ageSec > 5;
+                addCircle(46, footY + 18, 5, stale ? yellow() : green());
+                label("Foot", "已连接车机服务" + (version.isEmpty() ? "" : " · v" + version)
+                        + (stale ? " · 数据更新于 " + ageSec + " 秒前" : ""), 58, footY, W - 104, 36, 26, muted2(), 0);
+            } else if (!firstPollDone) {
+                addCircle(46, footY + 18, 5, muted2());
+                label("Foot", "正在连接车机服务…", 58, footY, W - 104, 36, 26, muted2(), 0);
             } else {
                 addCircle(46, footY + 18, 5, muted2());
-                label("Foot", "演示数据 · 未连接车机服务 127.0.0.1:8080", 58, footY, W - 104, 36, 24, muted2(), 0);
+                label("Foot", "未连接车机服务 127.0.0.1:8080", 58, footY, W - 104, 36, 26, muted2(), 0);
             }
 
             long t1 = System.nanoTime();
@@ -708,6 +851,7 @@ final class PluginPage {
             long t3 = System.nanoTime();
             view.invalidate();
             view.repaint();
+            try { if (dockHome != null) { dockHome.invalidate(); dockHome.repaint(); } } catch (Throwable ignored) {}
             long t4 = System.nanoTime();
             lastBuildAt = t4;
             VwhubAgent.log("PLUGIN_BUILD_MS tab=" + tab + " n=" + children.size()
@@ -726,89 +870,155 @@ final class PluginPage {
 
     private void drawTabPill(String id, String caption, int x, int y, int w, int h, boolean selected, Runnable action) {
         addRR(x, y, w, h, h / 2, selected ? accent() : card());
-        addClickable("PluginManager." + id, caption, x, y, w, h, 28, selected ? accentFg() : muted(), 1, action, selected ? FONT_BOLD : FONT);
+        addClickable("PluginManager." + id, caption, x, y, w, h, 30, selected ? accentFg() : muted(), 1, action, selected ? FONT_BOLD : FONT);
     }
 
-    // ===== 页一：车辆（大卡片 + 三小格，对齐原厂主屏卡片布局）=====
+    // ===== 页一：车辆（上方两大卡，下方 2×2 小格：基础车况 + 扩展车况）=====
 
     private void buildCarTab() {
         int x0 = 44, y0 = 112, x1 = W - 44, y1 = H - 46;
-        int cw = x1 - x0, ch = y1 - y0;
-        int gap = 18;
-        int topH = Math.round(ch * 0.57f);
-        int botY = y0 + topH + gap;
-        int botH = y1 - botY;
+        int ch = y1 - y0;
+        int gap = 16;
 
-        // --- 左大卡：电池电量 ---
-        int lw = Math.round((cw - gap) * 0.49f);
-        int lx = x0, ly = y0, lh = topH;
-        addRR(lx, ly, lw, lh, 28, card());
-        label("CarHead", "动力电池当前电量", lx + 34, ly + 18, lw - 68, 50, 36, fg(), 0);
+        // --- 左列：动力电池竖向主卡 ---
+        int leftW = 390;
+        int lx = x0, ly = y0;
+        addRR(lx, ly, leftW, ch, 26, card());
+        label("CarHead", "动力电池当前电量", lx + 28, ly + 24, leftW - 56, 42, 34, muted(), 0);
         boolean charging = "charging".equals(chgState) && power != null && power > 0.1;
-        if (charging) label("SocState", "正在充电", lx + 34, ly + 68, lw - 68, 36, 28, green(), 0);
-        else if (!carKnown) label("SocState", "读取中…", lx + 34, ly + 68, lw - 68, 36, 28, muted(), 0);
-        String socTxt = soc == null ? "--" : formatSoc(soc) + "%";
+        if (soc == null) label("SocState", "读取中…", lx + 28, ly + 64, leftW - 56, 28, 26, muted(), 0);
+        String socNum = soc == null ? "--" : formatSoc(soc);
         Color socColor = fg();
         if (soc != null) {
             if (soc < 10) socColor = red();
             else if (soc < 20) socColor = yellow();
         }
-        label("SocVal", socTxt, lx + 30, ly + 100, lw - 60, 124, 104, socColor, 0, 1, FONT_BOLD);
-        int bx = lx + 34, by = ly + lh - 58, bw = lw - 68, bh = 20;
-        addRR(bx, by, bw, bh, bh / 2, track());
-        double socPct = soc == null ? 0 : Math.max(0, Math.min(100, soc));
-        int fill = (int) Math.round(bw * socPct / 100.0);
-        if (fill > 8) addRR(bx, by, fill, bh, bh / 2, charging ? green() : accent());
-        else if (fill > 0) addRR(bx, by, Math.max(fill, bh), bh, bh / 2, charging ? green() : accent());
+        int socFont = socNum.length() >= 5 ? 84 : 100;
+        label("SocVal", socNum, lx + 16, ly + 102, 270, 124, socFont, socColor, 0, 1, FONT_BOLD);
+        if (soc != null) label("SocPct", "%", lx + 284, ly + 160, 90, 66, 54, socColor, 0, 1, FONT_BOLD);
 
-        // --- 右大卡：充电状态 / 功率 ---
-        int rx = x0 + lw + gap, rw = x1 - rx, ry = y0, rh = topH;
-        addRR(rx, ry, rw, rh, 28, card());
-        label("ChgHead", "充电功率", rx + 34, ry + 18, rw - 68, 50, 36, fg(), 0);
+        // 剩余续航独立面板
+        int rpY = ly + 288, rpH = 132;
+        addRR(lx + 28, rpY, leftW - 56, rpH, 20, tile());
+        label("RangeCap", "剩余续航", lx + 48, rpY + 8, leftW - 96, 44, 32, muted(), 0);
+        label("RangeVal", range == null ? "—" : trim(range) + " km", lx + 48, rpY + 60, leftW - 96, 64, 52, fg(), 0, 1, FONT_BOLD);
+
+        // 细电量进度条
+        double socPct = soc == null ? 0 : Math.max(0, Math.min(100, soc));
+        int barW = leftW - 56, barH = 12, barY = ly + ch - 74;
+        addRR(lx + 28, barY, barW, barH, 6, track());
+        int fillW = (int) Math.round(barW * socPct / 100.0);
+        if (fillW > 0) {
+            addRR(lx + 28, barY, Math.min(barW, Math.max(fillW, barH)), barH, 6, charging ? green() : accent());
+        }
+
+        // --- 中列：充电功率 + 12V 电瓶重点卡 ---
+        int midX = x0 + leftW + gap, midW = 435;
+        int chgH = 330;
+        addRR(midX, ly, midW, chgH, 26, card());
+        label("ChgHead", "充电功率", midX + 28, ly + 18, midW - 56, 42, 34, muted(), 0);
         String kind = "connected".equals(dc) ? "直流快充" : ("connected".equals(ac) ? "交流慢充" : "");
         String st;
         boolean stGreen = false;
         if (!carKnown) st = "读取中…";
         else if (!chgOk) st = "充电服务未响应";
         else if (charging) {
-            st = (kind.isEmpty() ? "" : kind + " · ") + "已插枪 · 正在充电";
+            st = (kind.isEmpty() ? "" : kind + " · ") + "正在充电";
             stGreen = true;
         } else if ("chargingFinished".equals(chgState)) {
-            st = plugged ? "已插枪 · 已充满" : "已充满";
+            st = (kind.isEmpty() ? "" : kind + " · ") + "已充满";
             stGreen = plugged;
         } else if (plugged) {
             st = (kind.isEmpty() ? "" : kind + " · ") + "已插枪 · 未充电";
             stGreen = true;
         } else st = "未插枪";
-        String pwTxt = (power == null ? "-- kW" : String.format("%.1f kW", power));
-        label("PwrVal", pwTxt, rx + 30, ry + 70, rw - 60, 124, 104, charging ? fg() : muted(), 0, 1, FONT_BOLD);
-        Color stColor = stGreen ? green() : muted();
-        addRR(rx + 34, ry + rh - 57, 14, 14, 7, stColor);
-        label("ChgState", st, rx + 58, ry + rh - 70, rw - 90, 36, 28, stColor, 0);
+        String pwTxt = (power == null ? "-- kW" : String.format(java.util.Locale.US, "%.1f kW", power));
+        int pwrFont = pwTxt.length() <= 6 ? 92 : (pwTxt.length() == 7 ? 82 : 72);
+        label("PwrVal", pwTxt, midX + 26, ly + 90, midW - 52, 116, pwrFont, charging ? fg() : muted(), 0, 1, FONT_BOLD);
 
-        // --- 下排三小格：续航 / 总里程 / 方位 ---
-        int tileW = (cw - gap * 2) / 3;
-        String[] caps = { "剩余续航", "总里程", "行驶方向" };
-        String[] vals = {
-                (range == null ? "—" : trim(range)) + " km",
-                (odo == null ? "—" : String.format("%,d", Math.round(odo))) + " km",
-                heading == null ? "—" : headingWord(heading)
-        };
-        for (int i = 0; i < 3; i++) {
-            int tx = x0 + i * (tileW + gap);
-            addRR(tx, botY, tileW, botH, 26, tile());
-            label("StatC" + i, caps[i], tx + 30, botY + 22, tileW - 60, 46, 34, fg(), 0);
-            if (i == 2 && heading != null) {
-                // 行驶方向：文字后面紧跟角度数字，水平并排，避免角度单独掉到下一行显得松散
-                String word = vals[2];
-                int dirFont = word.length() >= 4 ? 58 : 68;
-                int wordW = word.length() * dirFont;
-                label("StatV2", word, tx + 28, botY + 84, wordW + 8, 96, dirFont, fg(), 0, 1, FONT_BOLD);
-                label("StatDeg", Math.round(heading) + "°", tx + 28 + wordW + 14, botY + 108, 104, 48, 34, muted(), 0);
-            } else {
-                label("StatV" + i, vals[i], tx + 28, botY + 84, tileW - 46, 96, 68, fg(), 0, 1, FONT_BOLD);
+        List<String> details = new ArrayList<>();
+        if (remainMin != null && remainMin > 0) details.add("预计充满 " + fmtMinutes(remainMin));
+        if (chargeEnergy != null && chargeEnergy > 0) details.add(String.format(java.util.Locale.US, "本次 %.2f kWh", chargeEnergy));
+        Color stColor = stGreen ? green() : muted();
+        int pillX = midX + 28, pillY = ly + chgH - 82, pillH = 58;
+        int stFont = st.length() > 8 ? 28 : 34;
+        int pillW = Math.min(midW - 56, Math.max(178, 52 + st.length() * stFont + 24));
+        addRR(pillX, pillY, pillW, pillH, 29, tile());
+        addCircle(pillX + 32, pillY + 29, 7, stColor);
+        label("ChgState", st, pillX + 52, pillY + 7, Math.max(80, pillW - 64), 44, stFont, stColor, 0);
+        if (!details.isEmpty()) {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < details.size(); i++) {
+                if (i > 0) sb.append(" · ");
+                sb.append(details.get(i));
             }
+            label("ChgDetail", sb.toString(), midX + 28, pillY - 34, midW - 56, 28, 22, muted2(), 2);
         }
+
+        // 12V 电瓶重点卡（紧凑高度）
+        int vY = ly + chgH + 14, vH = ch - chgH - 14;
+        addRR(midX, vY, midW, vH, 22, day ? color(232, 234, 238) : color(44, 44, 47));
+        label("Batt12Cap", "12V 电瓶", midX + 28, vY + 18, midW - 56, 38, 30, muted(), 0);
+        String batt12 = battTxt.isEmpty() ? "—" : battTxt;
+        Color batt12Color = battTxt.isEmpty() ? muted() : (battTxt.contains("正常") ? green() : yellow());
+        label("Batt12Val", batt12, midX + 24, vY + 66, midW - 52, 70, 52, batt12Color, 0, 1, FONT_BOLD);
+        String pwrVal = powerTxt.isEmpty() ? (carKnown ? "—" : "读取中…") : powerTxt;
+        int capY = vY + vH - 54;
+        label("Batt12SubCap", "整车电源", midX + 28, capY, 120, 34, 26, muted(), 0);
+        int pwrSubFont = pwrVal.length() <= 4 ? 38 : (pwrVal.length() <= 6 ? 32 : 26);
+        Color pwrColor = "已上电".equals(pwrVal) ? green() : ("已断电".equals(pwrVal) || "正在关机".equals(pwrVal) ? muted() : fg());
+        label("Batt12Sub", pwrVal, midX + 144, capY - 6, midW - 144 - 28 - ((lvVolt != null && lvVolt > 1) ? 104 : 0), 46, pwrSubFont, pwrColor, 0, 1, FONT_BOLD);
+        if (lvVolt != null && lvVolt > 1) {
+            label("Batt12Volt", String.format(java.util.Locale.US, "%.1f V", lvVolt), midX + midW - 128, capY, 100, 34, 26, muted(), 2);
+        }
+
+        // --- 右列：总里程 + 行驶方向（含海拔/卫星）两张卡 ---
+        int rx = midX + midW + gap, rw = x1 - rx;
+        int rY0 = ly, rH0 = 180;
+        int rY1 = ly + 196, rH1 = ch - 196;
+        addRR(rx, rY0, rw, rH0, 22, tile());
+        addRR(rx, rY1, rw, rH1, 22, tile());
+
+        label("StatC0", "总里程（出厂后）", rx + 24, rY0 + 14, rw - 48, 38, 32, muted(), 0);
+        label("StatV0", odo == null ? "—" : String.format(java.util.Locale.US, "%,d km", Math.round(odo)),
+                rx + 24, rY0 + 72, rw - 48, 72, 52, fg(), 0, 1, FONT_BOLD);
+
+        label("LocTitle", "行驶方向", rx + 24, rY1 + 16, rw - 48, 40, 32, muted(), 0);
+        if (heading != null) {
+            String word = headingWord(heading);
+            int dirFont = 58;
+            int wordW = word.length() * dirFont;
+            label("StatV1", word, rx + 24, rY1 + 68, wordW + 8, 84, dirFont, fg(), 0, 1, FONT_BOLD);
+            int iconSize = 60;
+            addHeadingIcon(rx + 24 + wordW + 16, rY1 + 68 + (84 - iconSize) / 2, iconSize, heading);
+        } else {
+            label("StatV1", "—", rx + 24, rY1 + 68, rw - 48, 84, 50, fg(), 0, 1, FONT_BOLD);
+        }
+        addRR(rx + 24, rY1 + 158, rw - 48, 2, 1, track());
+        label("AltCap", "海拔", rx + 24, rY1 + 194, 120, 36, 28, muted(), 0);
+        label("AltVal", gpsAlt == null ? "—" : String.format(java.util.Locale.US, "%.0f 米", gpsAlt),
+                rx + 24, rY1 + 232, 190, 64, 50, fg(), 0, 1, FONT_BOLD);
+        label("SatCap", "卫星", rx + 214, rY1 + 194, 120, 36, 28, muted(), 0);
+        label("SatVal", gpsSats == null ? "—" : gpsSats + " 颗",
+                rx + 214, rY1 + 232, rw - 238, 64, 50, fg(), 0, 1, FONT_BOLD);
+    }
+
+    private void drawStatTile(int idx, int tx, int ty, int tw, int th, String cap, String val, String sub) {
+        drawStatTile(idx, tx, ty, tw, th, cap, val, sub, 38);
+    }
+
+    private void drawStatTile(int idx, int tx, int ty, int tw, int th, String cap, String val, String sub, int valFont) {
+        label("StatC" + idx, cap, tx + 18, ty + 10, tw - 36, 30, 24, muted(), 0);
+        label("StatV" + idx, val, tx + 18, ty + 46, tw - 36, 56, valFont, fg(), 0, 1, FONT_BOLD);
+        if (sub != null && !sub.isEmpty()) {
+            label("StatS" + idx, sub, tx + 18, ty + 104, tw - 36, 28, 22, muted2(), 0);
+        }
+    }
+
+    private static String fmtMinutes(double min) {
+        int m = (int) Math.round(min);
+        if (m >= 60) return (m / 60) + " 小时 " + (m % 60) + " 分";
+        return m + " 分钟";
     }
 
     // ===== 页二：灯光（左侧说明 + 右侧亮度 / 门槛）=====
@@ -958,9 +1168,9 @@ final class PluginPage {
         // 右侧文字状态按钮
         int swW = 136, swH = 54, swX = px + cw - 24 - swW;
         int swY = border ? y + 14 : y + (rh - swH) / 2;
-        addRR(swX, swY, swW, swH, 16, on ? accent() : color(62, 62, 65));
+        addRR(swX, swY, swW, swH, 16, on ? accent() : (day ? color(198, 202, 208) : color(62, 62, 65)));
         addClickable("PluginManager.Toggle" + idx, on ? "已启用" : "已禁用", swX, swY, swW, swH, 26,
-                on ? accentFg() : color(200, 200, 205), 1, () -> toggle(idx), on ? FONT_BOLD : FONT);
+                on ? accentFg() : (day ? color(90, 95, 102) : color(200, 200, 205)), 1, () -> toggle(idx), on ? FONT_BOLD : FONT);
 
         if (border) {
             int chipH = 56, chipY = y + 110;
@@ -992,7 +1202,14 @@ final class PluginPage {
         Button button = new Button();
         button.init((WidgetParams) params, id, -1);
         button.setUI((WidgetUI) new ButtonUI());
-        DefaultPushButtonController controller = new DefaultPushButtonController();
+        DefaultPushButtonController controller = new DefaultPushButtonController() {
+            public boolean consumeTouchEvent(TouchEvent touchEvent) {
+                if (touchEvent.getType() == TouchEvent.PRESS) {
+                    try { playFeedbackToneTap(); } catch (Throwable ignored) {}
+                }
+                return super.consumeTouchEvent(touchEvent);
+            }
+        };
         button.setController((WidgetController) controller);
         controller.addOutEventListener((OutEventListener) new OutEventAdapter() {
             public void outHMIEventFired(String event) {
@@ -1066,10 +1283,21 @@ final class PluginPage {
         return String.format("%.1f", v);
     }
 
-    /** 电量：固定显示一位小数；值为 0 时显示 0，不带 .0。 */
+    /** 电量：固定保留一位小数。 */
     private static String formatSoc(double v) {
-        if (Math.abs(v) < 0.05) return "0";
         return String.format(java.util.Locale.US, "%.1f", v);
+    }
+
+    private static String formatCoord(double v, boolean isLat) {
+        String dir = isLat ? (v >= 0 ? "北纬" : "南纬") : (v >= 0 ? "东经" : "西经");
+        double a = Math.abs(v);
+        int d = (int) Math.floor(a);
+        double mf = (a - d) * 60.0;
+        int m = (int) Math.floor(mf + 1e-9);
+        int s = (int) Math.round((mf - m) * 60.0);
+        if (s >= 60) { s -= 60; m++; }
+        if (m >= 60) { m -= 60; d++; }
+        return dir + d + "度" + m + "分" + s + "秒";
     }
 
     private static String headingWord(double deg) {
@@ -1085,6 +1313,131 @@ final class PluginPage {
         return dirs[idx];
     }
 
+    private static final AtomicLong HEADING_IMAGE_ID = new AtomicLong(41_000_000L);
+
+    private void addHeadingIcon(int x, int y, int size, double deg) {
+        TextAreaParams params = geometry(new TextAreaParams(), 0, 0, W, H);
+        params.font = new FontAttribs(FONT, 14);
+        params.colorBackground = new Color(new Color4b(0, 0, 0, 0));
+        params.colorForeground = new Color(new Color4b(0, 0, 0, 0));
+        params.text = "";
+        params.visualLineCount = 1;
+        TextArea area = new TextArea();
+        area.init((WidgetParams) params, "PluginManager.HeadingIcon", -1);
+        area.setUI((WidgetUI) new HeadingIconUI(x, y, size, deg));
+        children.add((WidgetModel) area);
+    }
+
+    private static final class HeadingIconUI implements WidgetUI {
+        private final int x, y, size;
+        private final double deg;
+        private WidgetModel widget;
+        private ImageDrawable image;
+
+        HeadingIconUI(int x, int y, int size, double deg) {
+            this.x = x; this.y = y; this.size = Math.max(16, size); this.deg = deg;
+        }
+        public void init() {}
+        public void deInit() {
+            try { if (image != null) image.dispose(); } catch (Throwable ignored) {}
+            image = null;
+        }
+        public WidgetModel getWidget() { return widget; }
+        public void setWidget(WidgetModel widget) { this.widget = widget; }
+
+        public void paint(Graphics3D g3d, de.vw.mib.widgets.models.ViewModel viewModel, WidgetModel wm,
+                          Rectangle clip, Rectangle bounds, boolean enabled, float alpha, int mode) {
+            try {
+                if (image == null) {
+                    DrawableManager dm = g3d.getDrawableManager();
+                    image = dm.createImageDrawable();
+                    if (image == null) return;
+                    byte[] px = render(size, deg);
+                    BufferImage bi = new BufferImage(HEADING_IMAGE_ID.getAndIncrement(), ByteBuffer.wrap(px),
+                            ImageFormat.COLOR_RGBA8, size, size);
+                    image.setImage(bi);
+                    image.setSourceX(0);
+                    image.setSourceY(0);
+                    image.setSourceWidth(size);
+                    image.setSourceHeight(size);
+                    image.setDestinationX(x);
+                    image.setDestinationY(y);
+                    image.setDestinationWidth(size);
+                    image.setDestinationHeight(size);
+                }
+                try { g3d.setBlendingEnabled(true); } catch (Throwable ignored) {}
+                image.draw();
+            } catch (Throwable ignored) {}
+        }
+
+        private static byte[] render(int s, double headingDeg) {
+            int ss = 4;
+            double c = s / 2.0;
+            double ringR = s * 0.415;
+            double ringHalf = s * 0.028;
+            double front = s * 0.345;
+            double tail = s * 0.275;
+            double halfW = s * 0.155;
+            double hubGap = s * 0.075;
+            double hubDot = s * 0.036;
+            double rad = Math.toRadians(headingDeg);
+            double cos = Math.cos(rad), sin = Math.sin(rad);
+            byte[] px = new byte[s * s * 4];
+            int p = 0;
+            for (int yy = 0; yy < s; yy++) {
+                for (int xx = 0; xx < s; xx++, p += 4) {
+                    double sumA = 0, sumR = 0, sumG = 0, sumB = 0;
+                    for (int sy = 0; sy < ss; sy++) {
+                        for (int sx = 0; sx < ss; sx++) {
+                            double qx = xx + (sx + 0.5) / ss - c;
+                            double qy = yy + (sy + 0.5) / ss - c;
+                            // 逆旋转到“航向朝上”的本地坐标
+                            double lx = qx * cos + qy * sin;
+                            double ly = -qx * sin + qy * cos;
+                            double dist = Math.sqrt(lx * lx + ly * ly);
+                            int r = 0, g = 0, b = 0, a = 0;
+                            if (dist <= hubDot) {
+                                r = 245; g = 245; b = 247; a = 255;
+                            } else if (dist > hubGap) {
+                                if (Math.abs(dist - ringR) <= ringHalf) {
+                                    r = 150; g = 150; b = 155; a = 175;
+                                }
+                                if (pointInTri(lx, ly, 0, -front, halfW, 0, -halfW, 0)) {
+                                    r = 245; g = 245; b = 247; a = 255;
+                                } else if (pointInTri(lx, ly, 0, tail, halfW, 0, -halfW, 0)) {
+                                    r = 138; g = 138; b = 143; a = 235;
+                                }
+                            }
+                            sumA += a;
+                            sumR += r * a;
+                            sumG += g * a;
+                            sumB += b * a;
+                        }
+                    }
+                    int n = ss * ss;
+                    double outA = sumA / n;
+                    if (sumA > 0.5) {
+                        px[p] = (byte) Math.round(sumR / sumA);
+                        px[p + 1] = (byte) Math.round(sumG / sumA);
+                        px[p + 2] = (byte) Math.round(sumB / sumA);
+                        px[p + 3] = (byte) Math.round(outA);
+                    }
+                }
+            }
+            return px;
+        }
+
+        private static boolean pointInTri(double px, double py, double ax, double ay,
+                                          double bx, double by, double cx, double cy) {
+            double d1 = (px - bx) * (ay - by) - (ax - bx) * (py - by);
+            double d2 = (px - cx) * (by - cy) - (bx - cx) * (py - cy);
+            double d3 = (px - ax) * (cy - ay) - (cx - ax) * (py - ay);
+            boolean neg = d1 < 0 || d2 < 0 || d3 < 0;
+            boolean pos = d1 > 0 || d2 > 0 || d3 > 0;
+            return !(neg && pos);
+        }
+    }
+
     private static final class EmptyUI implements WidgetUI {
         private WidgetModel widget;
         public void init() {}
@@ -1095,8 +1448,55 @@ final class PluginPage {
                           Rectangle clip, Rectangle bounds, boolean enabled, float alpha, int mode) {}
     }
 
+    /** 左侧主菜单按钮上的 8 个小点，保持和原厂主菜单入口一致的外观。 */
+    private static final class DockHomeUI implements WidgetUI {
+        private final PluginPage page;
+        private WidgetModel widget;
+        private RectangleDrawable rect;
+        private RoundRectCache roundCache;
+        DockHomeUI(PluginPage page) { this.page = page; }
+        public void init() {}
+        public void deInit() {
+            try { if (rect != null) rect.dispose(); } catch (Throwable ignored) {}
+            if (roundCache != null) roundCache.clear();
+            rect = null;
+            roundCache = null;
+        }
+        public WidgetModel getWidget() { return widget; }
+        public void setWidget(WidgetModel widget) { this.widget = widget; }
+        public void paint(Graphics3D g3d, de.vw.mib.widgets.models.ViewModel viewModel, WidgetModel w,
+                          Rectangle clip, Rectangle bounds, boolean enabled, float alpha, int mode) {
+            try {
+                // 通知中心/控制中心展开时完全让位，不绘制 8 点遮住原厂的关闭叉号
+                if (page != null && isControlCenterOpen(page.host)) return;
+                DrawableManager dm = g3d.getDrawableManager();
+                // 左侧栏遮罩：夜间用黑色，日间跟随系统左侧浅色卡片，避免出现一块黑底
+                if (rect == null) rect = dm.createRectangleDrawable();
+                boolean systemDay = isSystemDayMode();
+                rect.setColor(systemDay ? new Color4b(242, 242, 242, 255) : new Color4b(0, 0, 0, 255));
+                rect.set(0, 0, w.get_width(), w.get_height());
+                rect.draw();
+                if (roundCache == null) roundCache = new RoundRectCache();
+                try { g3d.setBlendingEnabled(true); } catch (Throwable ignored) {}
+                int dot = 13, gapX = 8, gapY = 8, cols = 4, rows = 2;
+                int totalW = cols * dot + (cols - 1) * gapX;
+                int totalH = rows * dot + (rows - 1) * gapY;
+                int left = 97 - totalW / 2;
+                int top = 65 - totalH / 2;
+                int rgb = page == null ? 0xECECEC : page.accentRgb;
+                int rr = (rgb >> 16) & 255, gg = (rgb >> 8) & 255, bb = rgb & 255;
+                for (int r = 0; r < rows; r++) {
+                    for (int c = 0; c < cols; c++) {
+                        // 原厂主菜单是圆角小方点，4×2 紧凑排列，不是圆点
+                        roundCache.draw(dm, left + c * (dot + gapX), top + r * (dot + gapY), dot, dot, 2, rr, gg, bb);
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+    }
+
     /** 左侧主菜单栏透明热区：点系统自带的九宫格/主菜单按钮时关闭本页；通知中心打开时放行给原厂 MainBar 的叉号按钮。 */
-    private static View createDockHome(int x, int y, int w, int h, Container host, Runnable action) {
+    private static View createDockHome(int x, int y, int w, int h, Container host, PluginPage page, Runnable action) {
         ViewParams params = geometry(new ViewParams(), x, y, w, h);
         params.colorBackground = new Color(new Color4b(0, 0, 0, 0));
         params.backgroundType = 1;
@@ -1105,7 +1505,7 @@ final class PluginPage {
         params.touchForwardingMode = 0;
         View hotspot = new View();
         hotspot.init((WidgetParams) params, "PluginManager.DockHome", -1);
-        hotspot.setUI((WidgetUI) new EmptyUI());
+        hotspot.setUI((WidgetUI) new DockHomeUI(page));
         hotspot.setController((WidgetController) new DefaultViewController() {
             private boolean down;
             public boolean consumeTouchEvent(TouchEvent touchEvent) {
@@ -1117,15 +1517,14 @@ final class PluginPage {
                         return false;
                     }
                     down = true;
+                    try { playFeedbackToneTap(); } catch (Throwable ignored) {}
+                    VwhubAgent.log("DOCK_HOME_TAP");
+                    try { action.run(); } catch (Throwable error) { VwhubAgent.log("DOCK_HOME_ERROR " + error); }
                     return true;
                 }
                 if (type == TouchEvent.RELEASE) {
-                    boolean fire = down; down = false;
-                    if (fire) {
-                        VwhubAgent.log("DOCK_HOME_TAP");
-                        try { action.run(); } catch (Throwable error) { VwhubAgent.log("DOCK_HOME_ERROR " + error); }
-                    }
-                    return fire;
+                    down = false;
+                    return true;
                 }
                 return down;
             }
@@ -1147,7 +1546,7 @@ final class PluginPage {
             if (w instanceof WindowWidget) {
                 WindowWidget win = (WindowWidget) w;
                 if (win.get_width() >= 300 && win.get_height() >= 300
-                        && win.get_y() > -win.get_height() + 100
+                        && win.get_y() > -win.get_height() / 2
                         && isControlCenterWindow(win) && effectiveVisible(win)) {
                     return true;
                 }
@@ -1168,6 +1567,7 @@ final class PluginPage {
             int d = 0;
             while (p != null && d++ < 8) {
                 String n = p.get_name();
+                if (n != null && (n.contains("ControlCenter") || n.contains("NotificationCenter") || n.contains("StatusBarExpanded"))) return true;
                 if ("ScreenAreaControlCenter".equals(n) || "SYSTEM_CONTROLCENTER_MAIN".equals(n)) return true;
                 p = p.getParent();
             }
@@ -1186,14 +1586,22 @@ final class PluginPage {
         } catch (Throwable ignored) { return false; }
     }
 
+    private static boolean isSystemDayMode() {
+        try {
+            SkinInformationService sis = ServiceManager.skinInformationService;
+            return sis != null && sis.getCurrentSkinMode() == SkinInformationService.SKINMODE_DAY;
+        } catch (Throwable ignored) { return false; }
+    }
+
     static PluginPage open(Container stage) {
         PluginPage page = new PluginPage(stage);
         WidgetModel[] current = page.host.getChildren();
-        if (page.baseX > 20) {
-            // 左侧中间的小方块「主菜单/返回」热区：只覆盖该按钮，避开顶部通知图标
-            int hy = 285;
-            int hh = 175;
-            page.dockHome = createDockHome(0, hy, page.baseX, hh, page.host, page::close);
+        // 左侧中间的小方块「主菜单/返回」热区：只覆盖该按钮，避开上方话筒图标和下方空调区域
+        int dockW = page.baseX;
+        int hy = 285;
+        int hh = 175;
+        if (dockW > 20) {
+            page.dockHome = createDockHome(0, hy, dockW, hh, page.host, page, page::close);
         }
         page.mountBelowSystemOverlays();
         page.attached = true;
@@ -1205,6 +1613,10 @@ final class PluginPage {
         }
         page.build();
         page.lastSig = page.signature();
+        long tapAt = VwhubAgent.tapAtNanos;
+        if (tapAt > 0) {
+            VwhubAgent.log("PLUGIN_TAP_TO_BUILD_MS total=" + (System.nanoTime() - tapAt) / 1_000_000L);
+        }
         page.refreshState();
         VwhubAgent.log("PLUGIN_HOTSPOT baseX=" + page.baseX + " baseY=" + page.baseY + " W=" + page.W + " H=" + page.H);
         return page;
@@ -1282,6 +1694,8 @@ final class PluginPage {
     void close() {
         if (!attached) return;
         attached = false;
+        closed = true;
+        try { if (pollFuture != null) pollFuture.cancel(false); } catch (Throwable ignored) {}
         long c0 = System.nanoTime();
         try {
             if (view.is_activated()) view.deActivate();

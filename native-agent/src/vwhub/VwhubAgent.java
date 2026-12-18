@@ -117,6 +117,7 @@ public final class VwhubAgent {
                     .register(ACTION, USAGE, new CioExecutor() {
                         public boolean onCioIntentRegistration(ContentInformationObject cio) { return false; }
                         public void execute(ContentInformationObject cio, CioActionParameters parameters) {
+                            tapAtNanos = System.nanoTime();
                             log("PLUGIN_MENU_ACTION id=" + cio.getCioIntentId());
                             openPluginPage();
                         }
@@ -405,6 +406,14 @@ public final class VwhubAgent {
         }
         throw new IllegalStateException("Missing HMI service " + type.getSimpleName());
     }
+
+    /** 插件目录，用于缓存上一份车辆快照（首屏先画缓存，再异步刷新）。 */
+    static String baseDir() {
+        return baseDir;
+    }
+
+    /** 用户点击图标的时间点，用于统计「点按 → 首帧」耗时。 */
+    static long tapAtNanos;
 
     static void log(String message) {
         String line = "[VWHUB] " + (System.currentTimeMillis() % 1000000) + " " + message;
