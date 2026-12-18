@@ -16,6 +16,7 @@ import de.vw.mib.widgets.Button;
 import de.vw.mib.widgets.Container;
 import de.vw.mib.widgets.TextArea;
 import de.vw.mib.widgets.View;
+import de.vw.mib.widgets.WindowWidget;
 import de.vw.mib.widgets.controller.DefaultPushButtonController;
 import de.vw.mib.widgets.controller.DefaultViewController;
 import de.vw.mib.widgets.controller.WidgetController;
@@ -73,15 +74,14 @@ final class PluginPage {
     private int tab = TAB_CAR;
 
     
-    // 功能插件（默认 = 网页端 functions.json 的三个）
-    private final List<String> ids = new ArrayList<>(Arrays.asList("smartlight", "borderfix", "speedwarn"));
-    private final List<String> names = new ArrayList<>(Arrays.asList("极智灯光 导航联动", "关闭 CarLife 投屏描边框", "极智灯光 超速提醒"));
+    // 功能插件（从网页端 functions 同步；白框改由 CarLife 全屏方案处理，不再在 VW HUB 里展示 borderfix）
+    private final List<String> ids = new ArrayList<>(Arrays.asList("smartlight", "speedwarn"));
+    private final List<String> names = new ArrayList<>(Arrays.asList("极智灯光 导航联动", "极智灯光 超速提醒"));
     private final List<String> notes = new ArrayList<>(Arrays.asList(
             "通过 SmartLight 把 CarPlay / CarLife 导航的转向提示投到灯带上",
-            "去掉 CarLife 投屏四周的原厂白边框；开关只决定下次启动是否注入，当前画面不变",
             "超过限速约 8% 时灯带闪黄橙脉冲；只对限速达到门槛的路段提醒"));
-    private final List<Boolean> ons = new ArrayList<>(Arrays.asList(false, false, false));
-    private final List<Boolean> pausables = new ArrayList<>(Arrays.asList(true, false, true));
+    private final List<Boolean> ons = new ArrayList<>(Arrays.asList(false, false));
+    private final List<Boolean> pausables = new ArrayList<>(Arrays.asList(true, true));
 
     // 白框修复扫描间隔：/api/scanms（scan.ms，默认 100ms）
     private static final int[] SCAN_OPTIONS = { 150, 200, 300, 500 };
@@ -210,6 +210,8 @@ final class PluginPage {
         });
     }
     private Color green() { return color(88, 210, 124); }
+    private Color yellow() { return color(245, 196, 60); }
+    private Color red() { return color(235, 80, 72); }
     private Color track() { return color(52, 52, 55); }
     private Color pink() { return color(240, 92, 142); }
 
@@ -237,7 +239,15 @@ final class PluginPage {
                 int type = touchEvent.getType();
                 if (type == TouchEvent.PRESS || type == TouchEvent.RELEASE)
                     VwhubAgent.log("P_TOUCH type=" + type + " x=" + touchEvent.getX() + " y=" + touchEvent.getY());
-                super.consumeTouchEvent(touchEvent);
+                boolean childConsumed = super.consumeTouchEvent(touchEvent);
+                // 顶部短横属于系统通知抽屉：这一区域没有点到本页控件时不要抢占触摸，
+                // 否则会打断 SYSTEM_CONTROLCENTER_MAIN 的下拉并发手势。
+                if (!childConsumed && type == TouchEvent.PRESS
+                        && touchEvent.getY() <= 70
+                        && touchEvent.getX() >= 650 && touchEvent.getX() <= 1150) {
+                    VwhubAgent.log("P_TOUCH_PASS_HANDLE x=" + touchEvent.getX() + " y=" + touchEvent.getY());
+                    return false;
+                }
                 return view.is_activated();
             }
         });
@@ -431,7 +441,7 @@ final class PluginPage {
             String obj = body.substring(s, e + 1);
             String id = str(obj, "id"), name = str(obj, "name"), note = str(obj, "note");
             Boolean on = bool(obj, "on"), pausable = bool(obj, "pausable");
-            if (id != null && name != null && on != null) {
+            if (id != null && name != null && on != null && !"borderfix".equals(id)) {
                 pIds.add(id); pNames.add(name); pNotes.add(note == null ? "" : note); pOns.add(on);
                 pPaus.add(pausable == null || pausable);
             }
@@ -663,7 +673,7 @@ final class PluginPage {
             int tabW = 156, tabH = 60, tabGap = 12, tabY = headY;
             int tabsStart = closeX - 24 - (tabW * 3 + tabGap * 2);
             drawTabPill("TabCar", "车辆", tabsStart, tabY, tabW, tabH, tab == TAB_CAR, () -> selectTab(TAB_CAR));
-            drawTabPill("TabLight", "灯光", tabsStart + tabW + tabGap, tabY, tabW, tabH, tab == TAB_LIGHT, () -> selectTab(TAB_LIGHT));
+            drawTabPill("TabLight", "灯带设置", tabsStart + tabW + tabGap, tabY, tabW, tabH, tab == TAB_LIGHT, () -> selectTab(TAB_LIGHT));
             drawTabPill("TabPlug", "插件", tabsStart + (tabW + tabGap) * 2, tabY, tabW, tabH, tab == TAB_PLUGINS, () -> selectTab(TAB_PLUGINS));
 
             if (tab == TAB_CAR) buildCarTab();
@@ -671,13 +681,13 @@ final class PluginPage {
             else buildPluginsTab();
 
             // 页脚状态
-            int footY = H - 32;
+            int footY = H - 38;
             if (serviceOk) {
-                addCircle(46, footY + 13, 4, green());
-                label("Foot", "已连接车机服务" + (version.isEmpty() ? "" : " · v" + version), 58, footY, W - 104, 28, 20, muted2(), 0);
+                addCircle(46, footY + 18, 5, green());
+                label("Foot", "已连接车机服务" + (version.isEmpty() ? "" : " · v" + version), 58, footY, W - 104, 36, 24, muted2(), 0);
             } else {
-                addCircle(46, footY + 13, 4, muted2());
-                label("Foot", "演示数据 · 未连接车机服务 127.0.0.1:8080", 58, footY, W - 104, 28, 20, muted2(), 0);
+                addCircle(46, footY + 18, 5, muted2());
+                label("Foot", "演示数据 · 未连接车机服务 127.0.0.1:8080", 58, footY, W - 104, 36, 24, muted2(), 0);
             }
 
             long t1 = System.nanoTime();
@@ -733,12 +743,17 @@ final class PluginPage {
         int lw = Math.round((cw - gap) * 0.49f);
         int lx = x0, ly = y0, lh = topH;
         addRR(lx, ly, lw, lh, 28, card());
-        label("CarHead", "动力电池当前电量", lx + 34, ly + 24, lw - 68, 42, 30, muted(), 0);
+        label("CarHead", "动力电池当前电量", lx + 34, ly + 18, lw - 68, 50, 36, fg(), 0);
         boolean charging = "charging".equals(chgState) && power != null && power > 0.1;
         if (charging) label("SocState", "正在充电", lx + 34, ly + 68, lw - 68, 36, 28, green(), 0);
         else if (!carKnown) label("SocState", "读取中…", lx + 34, ly + 68, lw - 68, 36, 28, muted(), 0);
-        String socTxt = soc == null ? "--" : trim(soc) + "%";
-        label("SocVal", socTxt, lx + 30, ly + 100, lw - 60, 124, 104, fg(), 0, 1, FONT_BOLD);
+        String socTxt = soc == null ? "--" : formatSoc(soc) + "%";
+        Color socColor = fg();
+        if (soc != null) {
+            if (soc < 10) socColor = red();
+            else if (soc < 20) socColor = yellow();
+        }
+        label("SocVal", socTxt, lx + 30, ly + 100, lw - 60, 124, 104, socColor, 0, 1, FONT_BOLD);
         int bx = lx + 34, by = ly + lh - 58, bw = lw - 68, bh = 20;
         addRR(bx, by, bw, bh, bh / 2, track());
         double socPct = soc == null ? 0 : Math.max(0, Math.min(100, soc));
@@ -749,23 +764,27 @@ final class PluginPage {
         // --- 右大卡：充电状态 / 功率 ---
         int rx = x0 + lw + gap, rw = x1 - rx, ry = y0, rh = topH;
         addRR(rx, ry, rw, rh, 28, card());
-        label("ChgHead", "充电功率", rx + 34, ry + 24, rw - 68, 42, 30, muted(), 0);
+        label("ChgHead", "充电功率", rx + 34, ry + 18, rw - 68, 50, 36, fg(), 0);
         String kind = "connected".equals(dc) ? "直流快充" : ("connected".equals(ac) ? "交流慢充" : "");
         String st;
+        boolean stGreen = false;
         if (!carKnown) st = "读取中…";
         else if (!chgOk) st = "充电服务未响应";
-        else if (charging) st = kind.isEmpty() ? "正在充电" : kind + "中";
-        else if ("chargingFinished".equals(chgState)) st = "已充满";
-        else st = kind.isEmpty() ? (plugged ? "已插枪" : "未插枪") : (kind + " · " + (plugged ? "已插枪" : "未插枪"));
-        if (charging || !carKnown) {
-            label("ChgState", st, rx + 34, ry + 68, rw - 68, 36, 28, charging ? green() : muted(), 0);
-        }
+        else if (charging) {
+            st = (kind.isEmpty() ? "" : kind + " · ") + "已插枪 · 正在充电";
+            stGreen = true;
+        } else if ("chargingFinished".equals(chgState)) {
+            st = plugged ? "已插枪 · 已充满" : "已充满";
+            stGreen = plugged;
+        } else if (plugged) {
+            st = (kind.isEmpty() ? "" : kind + " · ") + "已插枪 · 未充电";
+            stGreen = true;
+        } else st = "未插枪";
         String pwTxt = (power == null ? "-- kW" : String.format("%.1f kW", power));
-        label("PwrVal", pwTxt, rx + 30, ry + 100, rw - 60, 124, 104, charging ? fg() : muted(), 0, 1, FONT_BOLD);
-        // 非充电状态（未插枪/已插枪/已充满）放在功率数值下方，与左卡底部电池条保持平齐
-        if (!charging && carKnown) {
-            label("ChgPlugState", st, rx + 34, ry + rh - 68, rw - 68, 40, 28, muted(), 0);
-        }
+        label("PwrVal", pwTxt, rx + 30, ry + 70, rw - 60, 124, 104, charging ? fg() : muted(), 0, 1, FONT_BOLD);
+        Color stColor = stGreen ? green() : muted();
+        addRR(rx + 34, ry + rh - 57, 14, 14, 7, stColor);
+        label("ChgState", st, rx + 58, ry + rh - 70, rw - 90, 36, 28, stColor, 0);
 
         // --- 下排三小格：续航 / 总里程 / 方位 ---
         int tileW = (cw - gap * 2) / 3;
@@ -778,16 +797,16 @@ final class PluginPage {
         for (int i = 0; i < 3; i++) {
             int tx = x0 + i * (tileW + gap);
             addRR(tx, botY, tileW, botH, 26, tile());
-            label("StatC" + i, caps[i], tx + 30, botY + 24, tileW - 60, 42, 30, muted(), 0);
+            label("StatC" + i, caps[i], tx + 30, botY + 22, tileW - 60, 46, 34, fg(), 0);
             if (i == 2 && heading != null) {
                 // 行驶方向：文字后面紧跟角度数字，水平并排，避免角度单独掉到下一行显得松散
                 String word = vals[2];
                 int dirFont = word.length() >= 4 ? 58 : 68;
                 int wordW = word.length() * dirFont;
-                label("StatV2", word, tx + 28, botY + 70, wordW + 8, 96, dirFont, fg(), 0, 1, FONT_BOLD);
-                label("StatDeg", Math.round(heading) + "°", tx + 28 + wordW + 14, botY + 94, 104, 48, 34, muted(), 0);
+                label("StatV2", word, tx + 28, botY + 84, wordW + 8, 96, dirFont, fg(), 0, 1, FONT_BOLD);
+                label("StatDeg", Math.round(heading) + "°", tx + 28 + wordW + 14, botY + 108, 104, 48, 34, muted(), 0);
             } else {
-                label("StatV" + i, vals[i], tx + 28, botY + 70, tileW - 46, 96, 68, fg(), 0, 1, FONT_BOLD);
+                label("StatV" + i, vals[i], tx + 28, botY + 84, tileW - 46, 96, 68, fg(), 0, 1, FONT_BOLD);
             }
         }
     }
@@ -813,42 +832,40 @@ final class PluginPage {
         String[] desc = { "随导航转向与超速风险联动", "把提示投到车内灯带", "", "· 转向提示随导航亮起", "· 超速时黄橙脉冲闪动", "· 亮度与限速门槛可调" };
         for (int i = 0; i < desc.length; i++) {
             if (desc[i].isEmpty()) continue;
-            label("LightDesc" + i, desc[i], lx + 30, ly + 198 + i * 32, leftW - 60, 34, 23, i >= 4 ? muted2() : muted(), 0);
+            label("LightDesc" + i, desc[i], lx + 30, ly + 196 + i * 34, leftW - 60, 36, 26, muted(), 0);
         }
 
         // 左下角：当前设置摘要（整体略下移，给上方放大的说明文字留出空间）
         int sy = ly + lh - 116;
         addRR(lx + 28, sy - 18, leftW - 56, 1, 0, divider());
-        label("CurBrightCap", "当前亮度", lx + 34, sy + 2, 150, 32, 24, muted2(), 0);
-        label("CurBrightVal", brightness + " / 100", lx + 34, sy + 34, 156, 46, 33, fg(), 0, 1, FONT_BOLD);
-        label("CurLimitCap", "超速门槛", lx + 200, sy + 2, 140, 32, 24, muted2(), 0);
-        label("CurLimitVal", "不限".equals(minLimit) ? "不限" : minLimit + " km/h", lx + 200, sy + 34, leftW - 230, 46, 33, fg(), 0, 1, FONT_BOLD);
+        label("CurBrightCap", "当前亮度", lx + 34, sy, 150, 32, 26, muted2(), 0);
+        label("CurBrightVal", brightness + " / 100", lx + 34, sy + 40, 150, 44, 34, fg(), 0, 1, FONT_BOLD);
+        label("CurLimitCap", "超速门槛", lx + 190, sy, 150, 32, 26, muted2(), 0);
+        label("CurLimitVal", "不限".equals(minLimit) ? "不限" : minLimit + " km/h", lx + 190, sy + 40, leftW - 214, 44, 34, fg(), 0, 1, FONT_BOLD);
 
         // --- 右侧上卡：灯带亮度 ---
         int rx = x0 + leftW + gap, rw = x1 - rx;
         int brightH = 180;
         addRR(rx, y0, rw, brightH, 28, card());
-        label("BrightCap", "灯带亮度", rx + 34, y0 + 24, 300, 36, 26, fg(), 0, 1, FONT_BOLD);
-        label("BrightCur", lightKnown ? "当前 " + brightness : "全局生效", rx + rw - 284, y0 + 26, 250, 34, 22, muted(), 2);
-        int innerX = rx + 34, innerW = rw - 68, btnGap = 14;
-        int ow = 150, oh = 56;
-        int bTotal = ow * 4 + btnGap * 3;
-        int oy = y0 + 86;
+        label("BrightCap", "灯带亮度", rx + 34, y0 + 18, 360, 50, 36, fg(), 0, 1, FONT_BOLD);
+        int innerX = rx + 34, innerW = rw - 68, btnGap = 10;
+        int ow = (innerW - btnGap * 3) / 4;
+        int oh = 64;
+        int oy = y0 + 98;
         for (int i = 0; i < BRIGHT_OPTIONS.length; i++) {
             int v = BRIGHT_OPTIONS[i];
             boolean sel = brightness == v;
-            int ox = innerX + (innerW - bTotal) / 2 + i * (ow + btnGap);
-            addRR(ox, oy, ow, oh, 18, sel ? accent() : tile());
-            addClickable("PluginManager.Bright" + v, String.valueOf(v), ox, oy, ow, oh, 28,
-                    sel ? accentFg() : fg(), 1, () -> setBrightness(v), FONT_BOLD);
+            int ox = innerX + i * (ow + btnGap);
+            addRR(ox, oy, ow, oh, 24, sel ? accent() : tile());
+            addClickable("PluginManager.Bright" + v, String.valueOf(v), ox, oy, ow, oh, 30,
+                    sel ? accentFg() : fg(), 1, () -> setBrightness(v), sel ? FONT_BOLD : FONT);
         }
 
         // --- 右侧下卡：超速提醒门槛（步进器 + 常用值直接点选）---
         int limY = y0 + brightH + gap;
         int limH = y1 - limY;
         addRR(rx, limY, rw, limH, 28, card());
-        label("LimitCap", "超速提醒门槛", rx + 34, limY + 24, 360, 36, 26, fg(), 0, 1, FONT_BOLD);
-        label("LimitCur", lightKnown ? "当前 " + ("不限".equals(minLimit) ? "不限" : minLimit + " km/h") : "按限速提醒", rx + rw - 304, limY + 26, 270, 34, 22, muted(), 2);
+        label("LimitCap", "超速提醒门槛", rx + 34, limY + 18, 420, 50, 36, fg(), 0, 1, FONT_BOLD);
 
         int selIdx = 0;
         for (int i = 0; i < LIMIT_OPTIONS.length; i++) if (LIMIT_OPTIONS[i].equals(minLimit)) { selIdx = i; break; }
@@ -870,27 +887,27 @@ final class PluginPage {
         }, FONT);
 
         String bigVal = "不限".equals(minLimit) ? "不限" : minLimit;
-        label("LimitVal", bigVal, rx + 150, limY + 94, rw - 300, 112, 86, fg(), 1, 1, FONT_BOLD);
+        label("LimitVal", bigVal, rx + 150, limY + 100, rw - 300, 92, 68, fg(), 1, 1, FONT_BOLD);
         if (!"不限".equals(minLimit)) {
-            label("LimitUnit", "km/h", rx + 150, limY + 190, rw - 300, 30, 22, muted2(), 1);
+            label("LimitUnit", "km/h", rx + 150, limY + 174, rw - 300, 32, 26, muted2(), 1);
         }
 
-        // 常用档位直接点选（60 km/h 以上 + 不限）；40/50 等低档仍可通过 −/+ 步进到
-        String[] quick = { "不限", "60", "70", "80", "90", "100", "110", "120" };
-        int qPad = 34, qGap = 8;
+        // 常用档位直接点选（去掉 90/110，减少按钮数量，按钮更大更好点）；其他低档仍可通过 −/+ 步进到
+        String[] quick = { "不限", "60", "70", "80", "100", "120" };
+        int qPad = 34, qGap = 10;
         int qInnerW = rw - qPad * 2;
         int qW = (qInnerW - qGap * (quick.length - 1)) / quick.length;
-        int qH = 50, qY = limY + limH - 108;
+        int qH = 64, qY = limY + limH - 122;
         int qStartX = rx + qPad + (qInnerW - (qW * quick.length + qGap * (quick.length - 1))) / 2;
         for (int i = 0; i < quick.length; i++) {
             String v = quick[i];
             boolean sel = "不限".equals(v) ? ("不限".equals(minLimit) || "0".equals(minLimit)) : v.equals(minLimit);
             int qx = qStartX + i * (qW + qGap);
-            addRR(qx, qY, qW, qH, 25, sel ? accent() : tile());
-            addClickable("PluginManager.LimitQuick" + v, v, qx, qY, qW, qH, 23,
+            addRR(qx, qY, qW, qH, 24, sel ? accent() : tile());
+            addClickable("PluginManager.LimitQuick" + v, v, qx, qY, qW, qH, 30,
                     sel ? accentFg() : fg(), 1, () -> setMinLimit("不限".equals(v) ? "0" : v), sel ? FONT_BOLD : FONT);
         }
-        label("LimitHint", "限速低于门槛的路段不亮灯；“不限”即所有限速都提醒", rx + 34, limY + limH - 52, rw - 68, 30, 20, muted2(), 1);
+        label("LimitHint", "限速低于门槛的路段不亮灯；“不限”即所有限速都提醒", rx + 34, limY + limH - 50, rw - 68, 36, 25, muted2(), 1);
     }
 
     // ===== 页三：插件（列表行 + 拨动开关 + 白框扫描间隔）=====
@@ -901,20 +918,20 @@ final class PluginPage {
         label("PlugTitle", "功能插件", x0 + 8, 108, 360, 48, 38, fg(), 0, 1, FONT_BOLD);
         boolean anyPausableOn = false;
         for (int i = 0; i < ids.size(); i++) if (ons.get(i) && pausables.get(i)) anyPausableOn = true;
-        int bulkW = 204, bulkH = 52, bulkX = x1 - bulkW;
-        addRR(bulkX, 114, bulkW, bulkH, 14, tile());
-        addClickable("PluginManager.Bulk", anyPausableOn ? "全部暂停" : "全部启用", bulkX, 114, bulkW, bulkH, 26, fg(), 1, this::toggleAll, FONT);
+        int bulkW = 210, bulkH = 60, bulkX = x1 - bulkW;
+        addRR(bulkX, 110, bulkW, bulkH, 16, tile());
+        addClickable("PluginManager.Bulk", anyPausableOn ? "全部暂停" : "全部启用", bulkX, 110, bulkW, bulkH, 28, fg(), 1, this::toggleAll, FONT);
 
         // 每个插件一张独立卡片，间距拉开，避免文字、开关、扫描按钮挤在一起
         int count = Math.min(ids.size(), 4);
-        int y = 170, gap = 12;
+        int y = 182, gap = 12;
         for (int i = 0; i < count; i++) {
             int rh = "borderfix".equals(ids.get(i)) ? 184 : 120;
             addRR(x0, y, cw, rh, 18, card());
             drawPluginRow(i, x0, y, cw, rh);
             y += rh + gap;
         }
-        label("PlugHint", "单个开关为长期设置；「全部暂停」仅临时停用，重启车机后自动恢复", x0 + 8, H - 74, cw - 16, 30, 22, muted2(), 0);
+        label("PlugHint", "单个开关为长期设置；「全部暂停」仅临时停用，重启车机后自动恢复", x0 + 8, H - 82, cw - 16, 38, 26, muted2(), 0);
     }
 
     private void drawPluginRow(final int idx, int px, int y, int cw, int rh) {
@@ -933,16 +950,16 @@ final class PluginPage {
         label("Icon" + idx, glyph, px + 24, iconY, 62, 62, 32, iconFg, 1, 1, FONT_BOLD);
 
         // 名称 + 一行完整说明（字号整体放大一档）
-        int tx = px + 104, tw = cw - 104 - 170;
+        int tx = px + 104, tw = cw - 104 - 184;
         int nameY = border ? y + 12 : y + 14;
         label("Name" + idx, name, tx, nameY, tw, 42, 30, fg(), 0, 1, FONT_BOLD);
-        label("Note" + idx, note, tx, nameY + 42, tw, 36, 24, muted(), 0, 1);
+        label("Note" + idx, note, tx, nameY + 42, tw, 38, 26, muted(), 0, 1);
 
         // 右侧文字状态按钮
-        int swW = 124, swH = 48, swX = px + cw - 24 - swW;
+        int swW = 136, swH = 54, swX = px + cw - 24 - swW;
         int swY = border ? y + 14 : y + (rh - swH) / 2;
-        addRR(swX, swY, swW, swH, 14, on ? accent() : color(62, 62, 65));
-        addClickable("PluginManager.Toggle" + idx, on ? "已启用" : "已禁用", swX, swY, swW, swH, 24,
+        addRR(swX, swY, swW, swH, 16, on ? accent() : color(62, 62, 65));
+        addClickable("PluginManager.Toggle" + idx, on ? "已启用" : "已禁用", swX, swY, swW, swH, 26,
                 on ? accentFg() : color(200, 200, 205), 1, () -> toggle(idx), on ? FONT_BOLD : FONT);
 
         if (border) {
@@ -1049,6 +1066,12 @@ final class PluginPage {
         return String.format("%.1f", v);
     }
 
+    /** 电量：固定显示一位小数；值为 0 时显示 0，不带 .0。 */
+    private static String formatSoc(double v) {
+        if (Math.abs(v) < 0.05) return "0";
+        return String.format(java.util.Locale.US, "%.1f", v);
+    }
+
     private static String headingWord(double deg) {
         // 24 方位比 8 方位更细：例如 145° → 东南偏南
         String[] dirs = {
@@ -1072,8 +1095,8 @@ final class PluginPage {
                           Rectangle clip, Rectangle bounds, boolean enabled, float alpha, int mode) {}
     }
 
-    /** 左侧主菜单栏透明热区：点系统自带的九宫格/主菜单按钮时关闭本页，露出底下的应用网格。 */
-    private static View createDockHome(int x, int y, int w, int h, Runnable action) {
+    /** 左侧主菜单栏透明热区：点系统自带的九宫格/主菜单按钮时关闭本页；通知中心打开时放行给原厂 MainBar 的叉号按钮。 */
+    private static View createDockHome(int x, int y, int w, int h, Container host, Runnable action) {
         ViewParams params = geometry(new ViewParams(), x, y, w, h);
         params.colorBackground = new Color(new Color4b(0, 0, 0, 0));
         params.backgroundType = 1;
@@ -1087,14 +1110,22 @@ final class PluginPage {
             private boolean down;
             public boolean consumeTouchEvent(TouchEvent touchEvent) {
                 int type = touchEvent.getType();
-                if (type == TouchEvent.PRESS) { down = true; return true; }
+                if (type == TouchEvent.PRESS) {
+                    if (isControlCenterOpen(host)) {
+                        down = false;
+                        VwhubAgent.log("DOCK_HOME_PASS_NOTIF");
+                        return false;
+                    }
+                    down = true;
+                    return true;
+                }
                 if (type == TouchEvent.RELEASE) {
                     boolean fire = down; down = false;
                     if (fire) {
                         VwhubAgent.log("DOCK_HOME_TAP");
                         try { action.run(); } catch (Throwable error) { VwhubAgent.log("DOCK_HOME_ERROR " + error); }
                     }
-                    return true;
+                    return fire;
                 }
                 return down;
             }
@@ -1102,19 +1133,70 @@ final class PluginPage {
         return hotspot;
     }
 
+    private static boolean isControlCenterOpen(Container host) {
+        try {
+            return findOpenControlCenter(host, 9);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean findOpenControlCenter(WidgetModel w, int depth) {
+        if (w == null || depth < 0) return false;
+        try {
+            if (w instanceof WindowWidget) {
+                WindowWidget win = (WindowWidget) w;
+                if (win.get_width() >= 300 && win.get_height() >= 300
+                        && win.get_y() > -win.get_height() + 100
+                        && isControlCenterWindow(win) && effectiveVisible(win)) {
+                    return true;
+                }
+            }
+            if (w instanceof Container) {
+                WidgetModel[] children = ((Container) w).getChildren();
+                if (children != null) for (WidgetModel child : children) {
+                    if (findOpenControlCenter(child, depth - 1)) return true;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    private static boolean isControlCenterWindow(WidgetModel w) {
+        try {
+            WidgetModel p = w.getParent();
+            int d = 0;
+            while (p != null && d++ < 8) {
+                String n = p.get_name();
+                if ("ScreenAreaControlCenter".equals(n) || "SYSTEM_CONTROLCENTER_MAIN".equals(n)) return true;
+                p = p.getParent();
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    private static boolean effectiveVisible(WidgetModel w) {
+        try {
+            int d = 0;
+            while (w != null && d++ < 20) {
+                if (!w.is_visible()) return false;
+                w = w.getParent();
+            }
+            return true;
+        } catch (Throwable ignored) { return false; }
+    }
+
     static PluginPage open(Container stage) {
         PluginPage page = new PluginPage(stage);
         WidgetModel[] current = page.host.getChildren();
         if (page.baseX > 20) {
-            int hy = Math.max(0, page.baseY + page.H / 2 - 110);
-            int hh = Math.min(page.H, 220);
-            page.dockHome = createDockHome(0, hy, page.baseX, hh, page::close);
+            // 左侧中间的小方块「主菜单/返回」热区：只覆盖该按钮，避开顶部通知图标
+            int hy = 285;
+            int hh = 175;
+            page.dockHome = createDockHome(0, hy, page.baseX, hh, page.host, page::close);
         }
-        WidgetModel[] next = Arrays.copyOf(current, current.length + (page.dockHome == null ? 1 : 2));
-        next[current.length] = page.view;
-        if (page.dockHome != null) next[current.length + 1] = page.dockHome;
+        page.mountBelowSystemOverlays();
         page.attached = true;
-        page.host.setChildren(next);
         page.view.init();
         page.view.activate();
         if (page.dockHome != null) {
@@ -1140,22 +1222,42 @@ final class PluginPage {
         return false;
     }
 
+    /** 把页面插在系统浮层（泊车/OPS、通知控制中心、弹窗）下面，避免盖住顶部下拉把手和通知抽屉。 */
+    private void mountBelowSystemOverlays() {
+        WidgetModel[] current = host.getChildren();
+        if (current == null) return;
+        List<WidgetModel> list = new ArrayList<>();
+        for (WidgetModel w : current) if (w != view && w != dockHome) list.add(w);
+        int viewAnchor = list.size();
+        int parkingAnchor = list.size();
+        int controlCenterAnchor = list.size();
+        for (int i = 0; i < list.size(); i++) {
+            String n = list.get(i).get_name();
+            if ("ScreenAreaSpaceGesture".equals(n) && viewAnchor == list.size()) viewAnchor = i;
+            if ("ScreenAreaParking".equals(n) && parkingAnchor == list.size()) parkingAnchor = i;
+            if ("ScreenAreaControlCenter".equals(n) && controlCenterAnchor == list.size()) controlCenterAnchor = i;
+        }
+        if (viewAnchor == list.size()) {
+            viewAnchor = parkingAnchor != list.size() ? parkingAnchor : controlCenterAnchor;
+        }
+        // 页面本体在系统手势层之下；左侧热区要盖过原厂 MainBar 的主菜单按钮，
+        // 但仍放在 Parking / ControlCenter / 系统弹窗之下。
+        int dockAnchor = parkingAnchor != list.size() ? parkingAnchor : controlCenterAnchor;
+        if (dockHome != null) list.add(dockAnchor, dockHome);
+        list.add(viewAnchor, view);
+        host.setChildren(list.toArray(new WidgetModel[0]));
+    }
+
     void ensureOnTop() {
         if (!attached) return;
         WidgetModel[] current = host.getChildren();
         if (current == null || current.length == 0) return;
-        int idx = -1;
-        for (int i = 0; i < current.length; i++) if (current[i] == view) idx = i;
-        if (idx == current.length - 1) return;
-        List<WidgetModel> list = new ArrayList<>();
-        for (int i = 0; i < current.length; i++) if (i != idx) list.add(current[i]);
-        list.add(view);
-        host.setChildren(list.toArray(new WidgetModel[0]));
+        mountBelowSystemOverlays();
         if (!view.is_activated()) {
             view.init();
             view.activate();
         }
-        VwhubAgent.log("PLUGIN_REATTACH idx=" + idx);
+        VwhubAgent.log("PLUGIN_REATTACH children=" + current.length);
         view.invalidate();
     }
 

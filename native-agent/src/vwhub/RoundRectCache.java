@@ -14,7 +14,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * 既保留车机原生那种细腻小圆角，又不把 draw call 拉高到几百条。
  */
 final class RoundRectCache {
-    private static final AtomicInteger IDS = new AtomicInteger(10_000_000);
+    private static final AtomicInteger IDS = new AtomicInteger(21_000_000);
     private final Map<String, ImageDrawable> cache = new HashMap<String, ImageDrawable>();
     private DrawableManager manager;
 

@@ -38,8 +38,8 @@ import org.osgi.framework.ServiceReference;
 public final class VwhubAgent {
     private static final String ACTION = "MenuAction";
     private static final String USAGE = "GridMenuAction";
-    private static final String CIO_NAME = "VwhubPanelAction";
-    private static final String APP = "VwhubPanel";
+    private static final String CIO_NAME = "PluginManagerAction";
+    private static final String APP = "PluginManager";
     private static final String TITLE = "VW HUB";
     private static final String INTENT = APP + "Open";
     private static final AppDefinition DEFINITION = new AppDefinition.EmptyAppDefinition() {
@@ -95,6 +95,7 @@ public final class VwhubAgent {
             case "status": return status();
             case "cleanup": return cleanup();
             case "open": openPluginPage(); return "PLUGIN_OPEN_OK mounted=" + (pluginPage != null && pluginPage.isMounted());
+            case "dump": return dumpTree();
             default: throw new IllegalArgumentException("Unknown operation " + op);
         }
     }
@@ -195,6 +196,37 @@ public final class VwhubAgent {
         }
     }
 
+    /** 通知中心/控制中心抽屉是 ScreenAreaControlCenter 里的 WindowWidget；关闭时停在屏幕上方 y≈-高度，打开时滑到 y≥0。 */
+    private static boolean isControlCenterWindow(WidgetModel w) {
+        try {
+            String cls = w.getClass().getName();
+            String simple = cls.substring(cls.lastIndexOf('.') + 1);
+            if (!simple.equals("WindowWidget")) return false;
+            int depth = 0;
+            WidgetModel p = w.getParent();
+            while (p != null && depth++ < 8) {
+                String name = p.get_name();
+                if (name != null && (name.equals("ScreenAreaControlCenter")
+                        || name.equals("SYSTEM_CONTROLCENTER_MAIN"))) return true;
+                p = p.getParent();
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    private static boolean effectiveVisible(WidgetModel w) {
+        try {
+            int depth = 0;
+            while (w != null && depth++ < 20) {
+                if (!w.is_visible()) return false;
+                w = w.getParent();
+            }
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     /** 监听系统主页/菜单硬键：即使触摸层拦截不到物理按键，也能在按下时收起覆盖页。 */
     private static void startHomeKeyListener() {
         if (homeKeyListener != null) return;
@@ -240,6 +272,50 @@ public final class VwhubAgent {
                 + " filter=" + filter + " icon=" + (iconUri != null);
     }
 
+    private static String dumpTree() {
+        StringBuilder sb = new StringBuilder();
+        try {
+            DesktopManager desktop = service(DesktopManager.class);
+            if (!(desktop instanceof DesktopManagerImpl) || ((DesktopManagerImpl) desktop).getScreen() == null)
+                return "DUMP_ERR no screen";
+            Container root = (Container) ((DesktopManagerImpl) desktop).getScreen();
+            java.util.ArrayList<Object[]> stack = new java.util.ArrayList<>();
+            stack.add(new Object[]{ root, 0 });
+            int visited = 0;
+            while (!stack.isEmpty() && visited < 6000) {
+                Object[] item = stack.remove(stack.size() - 1);
+                WidgetModel w = (WidgetModel) item[0];
+                int depth = (Integer) item[1];
+                visited++;
+                if (w == null) continue;
+                String cls = w.getClass().getName();
+                String simple = cls.substring(cls.lastIndexOf('.') + 1);
+                String name = String.valueOf(w.get_name());
+                String lower = (simple + "|" + name).toLowerCase(java.util.Locale.US);
+                boolean important = lower.contains("control") || lower.contains("notif")
+                        || lower.contains("drawer") || lower.contains("popup")
+                        || lower.contains("overlay") || lower.contains("panel")
+                        || lower.contains("screenarea") || lower.contains("stage")
+                        || lower.contains("status") || lower.contains("center");
+                if (w.is_visible() && (depth <= 4 || important)) {
+                    sb.append(depth).append('/').append(simple).append('/').append(name)
+                            .append('/').append(w.get_width()).append('x').append(w.get_height())
+                            .append('/').append(w.get_x()).append(',').append(w.get_y())
+                            .append('\n');
+                }
+                if (w instanceof Container) {
+                    WidgetModel[] children = ((Container) w).getChildren();
+                    if (children != null) for (int i = children.length - 1; i >= 0; i--) {
+                        if (children[i] != null) stack.add(new Object[]{ children[i], depth + 1 });
+                    }
+                }
+            }
+        } catch (Throwable error) {
+            sb.append("DUMP_ERR ").append(error).append('\n');
+        }
+        return sb.toString();
+    }
+
     private static String status() {
         CioIntent[] intents = service(CioDictionary.class).getCioIntentsByFilter(gridFilter());
         boolean inGrid = find(intents, INTENT) != null;
@@ -260,7 +336,7 @@ public final class VwhubAgent {
 
     private static void openPluginPage() {
         startHomeKeyListener();
-        startYieldGuard();
+        // 页面已插入在系统浮层（通知/控制中心、泊车 OPS、弹窗）下面，不再隐藏整页让位，避免恢复时界面残影错乱。
         if (pluginPage != null) {
             if (pluginPage.isAttached()) return;
             pluginPage = null;
