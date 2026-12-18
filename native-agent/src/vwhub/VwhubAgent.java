@@ -20,6 +20,7 @@ import de.vw.mib.event.dispatcher.FrameworkEventDispatcher;
 import de.vw.mib.timer.Invoker;
 import de.vw.mib.viewmanager.internal.ViewHandler;
 import de.vw.mib.widgets.Container;
+import de.vw.mib.widgets.View;
 import de.vw.mib.widgets.internal.ServiceManager;
 import de.vw.mib.widgets.models.ViewModel;
 import de.vw.mib.widgets.models.WidgetModel;
@@ -27,6 +28,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.Executors;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.ScheduledExecutorService;
@@ -92,6 +95,7 @@ public final class VwhubAgent {
     private static String apply(String op, String jar) {
         switch (op) {
             case "install": return install(jar);
+            case "reload": return reload(jar);
             case "status": return status();
             case "cleanup": return cleanup();
             case "open": openPluginPage(); return "PLUGIN_OPEN_OK mounted=" + (pluginPage != null && pluginPage.isMounted());
@@ -325,13 +329,82 @@ public final class VwhubAgent {
                 + " pluginPage=" + (pluginPage != null && pluginPage.isMounted());
     }
 
-    private static String cleanup() {
-        if (pluginPage != null) { pluginPage.close(); pluginPage = null; }
-        if (entry != null && entry.isRegistered()) entry.unregister();
-        CioIntent[] remaining = service(CioDictionary.class).getCioIntents(ACTION);
-        if (find(remaining, INTENT) != null)
-            throw new IllegalStateException("Entry still registered");
+    private static final String[] OWN_VIEWS = { "PluginManager.View", "PluginManager.DockHome", "PluginManager.DockNotif" };
+
+    /**
+     * 热更新：attach 新 jar 后由新版代码清理旧版（旧 CIO 条目 + 旧页面/热区），再注册新条目。
+     * 清理不依赖旧版本实例的静态字段，直接按 Intent 名和 View 名在 HMI 里找，所以跨版本可用。
+     */
+    private static String reload(String jar) {
+        if (pluginPage != null) { try { pluginPage.close(); } catch (Throwable ignored) {} pluginPage = null; }
+        int closed = closeOwnViews();
+        int unreg = unregisterOwnEntries();
         entry = null;
+        if (find(service(CioDictionary.class).getCioIntents(ACTION), INTENT) != null)
+            throw new IllegalStateException("Old entry still registered");
+        String result = install(jar);
+        log("HOT_RELOAD closedViews=" + closed + " unregistered=" + unreg + " result=" + result);
+        return result;
+    }
+
+    /** 从 CIO 字典里找同名 Intent 并注销（旧版 agent 的静态 entry 在新类加载器里拿不到）。 */
+    private static int unregisterOwnEntries() {
+        int n = 0;
+        CioIntent[] intents = service(CioDictionary.class).getCioIntents(ACTION);
+        if (intents != null) for (CioIntent in : intents) {
+            if (in == null || !INTENT.equals(in.getCioIntentName())) continue;
+            if (in instanceof ContentInformationObject) {
+                try {
+                    ContentInformationObject cio = (ContentInformationObject) in;
+                    if (cio.isRegistered()) { cio.unregister(); n++; }
+                } catch (Throwable error) {
+                    log("HOT_UNREG_ERR " + error);
+                }
+            }
+        }
+        return n;
+    }
+
+    /** 把上一版留在 ScreenAreaStage 上的页面/热区摘掉（按控件名识别，不依赖旧类）。 */
+    private static int closeOwnViews() {
+        int n = 0;
+        try {
+            Container st = stage();
+            WidgetModel[] cur = st.getChildren();
+            if (cur == null) return 0;
+            List<WidgetModel> keep = new ArrayList<>();
+            List<View> removed = new ArrayList<>();
+            for (WidgetModel w : cur) {
+                String name = w == null ? null : w.get_name();
+                boolean own = false;
+                for (String s : OWN_VIEWS) if (s.equals(name)) { own = true; break; }
+                if (own) {
+                    if (w instanceof View) removed.add((View) w);
+                    n++;
+                } else {
+                    keep.add(w);
+                }
+            }
+            if (n > 0) {
+                for (View v : removed) { try { if (v.is_activated()) v.deActivate(); } catch (Throwable ignored) {} }
+                st.setChildren(keep.toArray(new WidgetModel[0]));
+                st.repaint();
+                for (View v : removed) { try { v.deInit(); } catch (Throwable ignored) {} }
+            }
+        } catch (Throwable error) {
+            log("HOT_VIEW_ERR " + error);
+        }
+        return n;
+    }
+
+    private static String cleanup() {
+        if (pluginPage != null) { try { pluginPage.close(); } catch (Throwable ignored) {} pluginPage = null; }
+        closeOwnViews();
+        unregisterOwnEntries();
+        if (entry != null) { try { if (entry.isRegistered()) entry.unregister(); } catch (Throwable ignored) {} }
+        entry = null;
+        if (find(service(CioDictionary.class).getCioIntents(ACTION), INTENT) != null)
+            throw new IllegalStateException("Entry still registered");
         return "CLEAN menu=absent page=closed";
     }
 

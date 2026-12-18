@@ -304,6 +304,7 @@ final class PluginPage {
             try { pollOnce(); } catch (Throwable ignored) {}
             firstPollDone = true;
             if (closed || !attached) return;
+            if (!isAttached()) { try { close(); } catch (Throwable ignored) {} return; }
             boolean ready = carKnown && soc != null && range != null && odo != null;
             long elapsedMs = (System.nanoTime() - started) / 1_000_000L;
             VwhubAgent.log("PLUGIN_FIRST_POLL_MS total=" + elapsedMs + " ready=" + ready
@@ -323,6 +324,8 @@ final class PluginPage {
             pollFuture = TIMER.schedule(new Runnable() {
                 public void run() {
                     if (closed || !attached) return;
+                    // 若页面已被新版 agent 热更新摘掉，旧页面的定时器自行退出，不再轮询/重绘
+                    if (!isAttached()) { try { close(); } catch (Throwable ignored) {} return; }
                     try { pollOnce(); } catch (Throwable ignored) {}
                     if (closed || !attached) return;
                     checkSignature();
